@@ -49,7 +49,32 @@ print('PASS: no overlapping coplanar housing faces')
 
 light = json.loads((MODELS / 'red_cage_light.json').read_text())['elements']
 cross = [c for c in light if c['name'].startswith('top_cross')]
-assert len(cross) == 3 and all(c['from'][1] == 14 and c['to'][1] == 14.55 for c in cross)
+assert len(cross) == 3 and all(c['from'][1] == 11.2 and c['to'][1] == 11.64 for c in cross)
 sender = json.loads((MODELS / 'wireless_redstone_sender.json').read_text())['elements']
 assert not any(c['name'] == 'antenna_crossbar' for c in sender)
 print('PASS: flush cage cross and straight transmitter antenna')
+
+# Check runtime blockstate rotations against the actual exported mounting base.
+light_states = json.loads((MODELS.parent.parent / 'blockstates/red_cage_light.json').read_text())['variants']
+radio_states = json.loads((MODELS.parent.parent / 'blockstates/wireless_redstone.json').read_text())['multipart']
+assert len(light_states) == 24 and len(radio_states) == 48
+
+def check_base_mount(face, facing, model):
+    elements = json.loads((MODELS / (model['model'].split('/')[-1]+'.json')).read_text())['elements']
+    base = next(c for c in elements if c['name'] in ('flat_stone_base', 'mounting_flange'))
+    for x,z in itertools.product((base['from'][0],base['to'][0]), (base['from'][2],base['to'][2])):
+        point = [x-8,-8,z-8]
+        rx,ry = math.radians(-model['x']),math.radians(-model['y'])
+        x,y,z = point
+        y,z = y*math.cos(rx)-z*math.sin(rx),y*math.sin(rx)+z*math.cos(rx)
+        x,z = x*math.cos(ry)+z*math.sin(ry),-x*math.sin(ry)+z*math.cos(ry)
+        x,y,z = x+8,y+8,z+8
+        distance = y if face=='floor' else 16-y if face=='ceiling' else {'north':16-z,'south':z,'east':x,'west':16-x}[facing]
+        assert abs(distance)<1e-6, (face,facing,model,point)
+
+for state,model in light_states.items():
+    props = dict(s.split('=') for s in state.split(','))
+    check_base_mount(props['face'],props['facing'],model)
+for part in radio_states:
+    check_base_mount(part['when']['face'],part['when']['facing'],part['apply'])
+print('PASS: every light and radio model base lies flush on its selected supporting face')

@@ -3,6 +3,7 @@ package com.andye.warmod.block;
 import com.andye.warmod.block.entity.ModBlockEntities;
 import com.andye.warmod.block.entity.WirelessRedstoneBlockEntity;
 import com.andye.warmod.civildefence.WirelessNetworking;
+import com.andye.warmod.civildefence.SurfaceMount;
 import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -35,21 +36,29 @@ public final class WirelessRedstoneBlock extends BaseEntityBlock {
     public static final BooleanProperty RECEIVER = BooleanProperty.create("receiver");
     public static final IntegerProperty POWER = BlockStateProperties.POWER;
     public static final Property<Direction> FACING = HorizontalDirectionalBlock.FACING;
-    private static final VoxelShape SHAPE = net.minecraft.world.phys.shapes.Shapes.or(
-        box(0, 0, 0, 16, 2, 16), box(5, 2, 6, 11, 12.2, 11));
+    public static final EnumProperty<AttachFace> FACE = BlockStateProperties.ATTACH_FACE;
+    private static final SurfaceMount SENDER_MOUNT = new SurfaceMount(net.minecraft.world.phys.shapes.Shapes.or(
+        box(0, 0, 0, 16, 2, 16), box(7, 2, 8, 9, 3.15, 10), box(7.6, 3.15, 8.6, 8.4, 12.15, 9.4),
+        box(2.8, 2, 9.8, 4.2, 4.5, 11.2), box(11.8, 2, 9.8, 13.2, 4.5, 11.2)));
+    private static final SurfaceMount RECEIVER_MOUNT = new SurfaceMount(net.minecraft.world.phys.shapes.Shapes.or(
+        box(0, 0, 0, 16, 2, 16), box(5, 2, 6.5, 11, 9.65, 10.25),
+        box(2.8, 2, 9.8, 4.2, 4.5, 11.2), box(11.8, 2, 9.8, 13.2, 4.5, 11.2)));
     public WirelessRedstoneBlock(Properties properties) {
         super(properties);
-        registerDefaultState(defaultBlockState().setValue(RECEIVER, false).setValue(POWER, 0).setValue(FACING, Direction.NORTH));
+        registerDefaultState(defaultBlockState().setValue(RECEIVER, false).setValue(POWER, 0).setValue(FACING, Direction.NORTH).setValue(FACE, AttachFace.FLOOR));
     }
     @Override protected MapCodec<? extends WirelessRedstoneBlock> codec() { return CODEC; }
-    @Override protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) { builder.add(RECEIVER, POWER, FACING); }
+    @Override protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) { builder.add(RECEIVER, POWER, FACING, FACE); }
     @Override protected RenderShape getRenderShape(BlockState state) { return RenderShape.MODEL; }
-    @Override protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) { return SHAPE; }
+    @Override protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+        return (state.getValue(RECEIVER) ? RECEIVER_MOUNT : SENDER_MOUNT).shape(state.getValue(FACE), state.getValue(FACING));
+    }
     @Override protected boolean canSurvive(BlockState state, LevelReader level, BlockPos pos) {
-        return level.getBlockState(pos.below()).isFaceSturdy(level, pos.below(), Direction.UP);
+        return SurfaceMount.supported(level, pos, state.getValue(FACE), state.getValue(FACING));
     }
     @Override public BlockState getStateForPlacement(BlockPlaceContext context) {
-        return defaultBlockState().setValue(FACING, context.getHorizontalDirection().getOpposite());
+        return defaultBlockState().setValue(FACE, SurfaceMount.attachment(context.getClickedFace()))
+            .setValue(FACING, SurfaceMount.facing(context.getClickedFace(), context.getHorizontalDirection()));
     }
     @Override public BlockEntity newBlockEntity(BlockPos pos, BlockState state) { return new WirelessRedstoneBlockEntity(pos, state); }
     @Override public <T extends BlockEntity> @Nullable BlockEntityTicker<T> getTicker(Level level, BlockState state, BlockEntityType<T> type) {

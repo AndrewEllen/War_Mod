@@ -127,6 +127,10 @@
             cube('redstone_indicator',[x-.2,3.5,9.8],[x+1.2,4.5,11.2],4);
         }
     }
+    if(name==='red_cage_light') for(const c of groups.fixed.children) {
+        c.from[1]=Math.round(c.from[1]*.8*10000)/10000;
+        c.to[1]=Math.round(c.to[1]*.8*10000)/10000;
+    }
     // Omit buried/contact faces, including faces covered by several adjacent voxels.
     // This keeps the stepped housing watertight without coincident internal quads.
     const faceAxes = {west:[0,-1],east:[0,1],down:[1,-1],up:[1,1],north:[2,-1],south:[2,1]};

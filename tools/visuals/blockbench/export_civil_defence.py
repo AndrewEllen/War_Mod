@@ -66,9 +66,12 @@ def write(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, indent=2, ensure_ascii=False)+'\n', encoding='utf-8')
 
-write(assets/'blockstates/red_cage_light.json', {'variants': {
-    'lit=false': {'model': 'war_mod:block/red_cage_light'}, 'lit=true': {'model': 'war_mod:block/red_cage_light_on'}}})
 rotations = {'north': 0, 'east': 90, 'south': 180, 'west': 270}
+mounts = {'floor': 0, 'wall': 90, 'ceiling': 180}
+write(assets/'blockstates/red_cage_light.json', {'variants': {
+    f'face={face},facing={facing},lit={str(lit).lower()}': {
+        'model': 'war_mod:block/red_cage_light'+('_on' if lit else ''), 'x': x, 'y': y}
+    for face,x in mounts.items() for facing,y in rotations.items() for lit in (False,True)}})
 write(assets/'blockstates/air_raid_siren.json', {'variants': {f'facing={f}': {'model': 'war_mod:block/air_raid_siren_base', 'y': y} for f,y in rotations.items()}})
 wireless = []
 for mode in ('sender', 'receiver'):
@@ -78,11 +81,12 @@ for mode in ('sender', 'receiver'):
             for face in element['faces'].values():
                 face['uv'] = [v+4 if i%2==0 else v for i,v in enumerate(face['uv'])]
     write(assets/f'models/block/wireless_redstone_{mode}_on.json', off)
-    for facing,y in rotations.items():
-        for powered in (False,True):
-            wireless.append({'when': {'receiver': str(mode=='receiver').lower(), 'facing': facing,
-                'power': '|'.join(map(str, range(1,16))) if powered else '0'},
-                'apply': {'model': f'war_mod:block/wireless_redstone_{mode}'+('_on' if powered else ''), 'y': y}})
+    for face,x in mounts.items():
+        for facing,y in rotations.items():
+            for powered in (False,True):
+                wireless.append({'when': {'receiver': str(mode=='receiver').lower(), 'face': face, 'facing': facing,
+                    'power': '|'.join(map(str, range(1,16))) if powered else '0'},
+                    'apply': {'model': f'war_mod:block/wireless_redstone_{mode}'+('_on' if powered else ''), 'x': x, 'y': y}})
 write(assets/'blockstates/wireless_redstone.json', {'multipart': wireless})
 recipes = {
     'red_cage_light': (['III','IGI','CRC'], {'I':'minecraft:iron_bars','G':'minecraft:red_stained_glass','C':'minecraft:copper_ingot','R':'minecraft:redstone'},2),
