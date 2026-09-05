@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "lit=false": {
+      "model": "war_mod:block/red_cage_light"
+    },
+    "lit=true": {
+      "model": "war_mod:block/red_cage_light_on"
+    }
+  }
+}

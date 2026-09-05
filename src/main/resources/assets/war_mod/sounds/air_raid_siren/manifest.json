@@ -1,0 +1,20 @@
+{
+  "source_sha256": "65989a1dd3aa210e0543bb5db05b4bb6d709314dca388874a21a708c996fd9b2",
+  "source_duration_seconds": 15.0233125,
+  "grain_seconds": 0.6,
+  "step_seconds": 0.5,
+  "startup": [
+    0,
+    12
+  ],
+  "wind_down": [
+    13,
+    29
+  ],
+  "channels": 1,
+  "sample_rate": 48000,
+  "powered_cycle": [
+    0,
+    29
+  ]
+}

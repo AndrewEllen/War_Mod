@@ -108,6 +108,12 @@ public final class ModBlocks {
 
     public static final ResourceKey<Block> MISSILE_WORKBENCH_KEY = key("missile_workbench");
     public static final MissileWorkbenchBlock MISSILE_WORKBENCH = new MissileWorkbenchBlock(BlockBehaviour.Properties.of().setId(MISSILE_WORKBENCH_KEY).strength(4.0F).sound(SoundType.METAL).pushReaction(PushReaction.BLOCK).noOcclusion());
+    public static final ResourceKey<Block> RED_CAGE_LIGHT_KEY = key("red_cage_light");
+    public static final RedCageLightBlock RED_CAGE_LIGHT = new RedCageLightBlock(BlockBehaviour.Properties.of().setId(RED_CAGE_LIGHT_KEY).strength(2.5F).sound(SoundType.METAL).noOcclusion().pushReaction(PushReaction.BLOCK).lightLevel(state -> state.getValue(RedCageLightBlock.LIT) ? 15 : 0));
+    public static final ResourceKey<Block> AIR_RAID_SIREN_KEY = key("air_raid_siren");
+    public static final AirRaidSirenBlock AIR_RAID_SIREN = new AirRaidSirenBlock(BlockBehaviour.Properties.of().setId(AIR_RAID_SIREN_KEY).strength(2.5F).sound(SoundType.METAL).noOcclusion().pushReaction(PushReaction.BLOCK));
+    public static final ResourceKey<Block> WIRELESS_REDSTONE_KEY = key("wireless_redstone");
+    public static final WirelessRedstoneBlock WIRELESS_REDSTONE = new WirelessRedstoneBlock(BlockBehaviour.Properties.of().setId(WIRELESS_REDSTONE_KEY).strength(2.5F).sound(SoundType.METAL).noOcclusion().pushReaction(PushReaction.BLOCK));
     private static boolean registered;
 
     private ModBlocks() {
@@ -135,6 +141,9 @@ public final class ModBlocks {
                 timedTnt(yield, true));
         }
         Registry.register(BuiltInRegistries.BLOCK, MISSILE_WORKBENCH_KEY, MISSILE_WORKBENCH);
+        Registry.register(BuiltInRegistries.BLOCK, RED_CAGE_LIGHT_KEY, RED_CAGE_LIGHT);
+        Registry.register(BuiltInRegistries.BLOCK, AIR_RAID_SIREN_KEY, AIR_RAID_SIREN);
+        Registry.register(BuiltInRegistries.BLOCK, WIRELESS_REDSTONE_KEY, WIRELESS_REDSTONE);
         registered = true;
     }
 

@@ -32,6 +32,10 @@ public final class ModCreativeModeTabs {
             .displayItems((parameters, output) -> {
                 output.accept(ModItems.MISSILE_SILO);
                 output.accept(ModItems.LAUNCH_CONTROLLER);
+                output.accept(ModItems.RED_CAGE_LIGHT);
+                output.accept(ModItems.AIR_RAID_SIREN);
+                output.accept(ModItems.WIRELESS_REDSTONE);
+
                 output.accept(ModItems.CONTROLLER_LINKING_TOOL);
                 output.accept(ModItems.ARTILLERY_CANNON);
                 output.accept(ModItems.ICBM_BODY);

@@ -135,7 +135,7 @@ public final class ClientAcousticEngine {
 			definition, distanceSound, environment);
 		float primaryPitch = Math.max(0.10F,
 			payload.pitch() * playbackSound.pitchMultiplier()
-				* deterministicPitch(payload.randomSeed())
+				* (definition.responseProfile() == AcousticResponseProfile.SIREN ? 1 : deterministicPitch(payload.randomSeed()))
 				* environment.transmissionPitch(definition.responseProfile()));
 		int echoCount = 0;
 		if (gain >= definition.minimumAudibleGain()) {
@@ -243,8 +243,8 @@ public final class ClientAcousticEngine {
 			response.maximumEchoVolumeRatio(), reflectionRatio);
 		if (volume < definition.minimumAudibleGain()) return false;
 		float pitch = Math.max(0.10F, payload.pitch() * reflectedSound.pitchMultiplier()
-			* deterministicPitch(payload.randomSeed())
-			* (response == AcousticResponseProfile.EXPLOSION ? 0.94F : 0.955F));
+			* (response == AcousticResponseProfile.SIREN ? 1 : deterministicPitch(payload.randomSeed()))
+			* (response == AcousticResponseProfile.SIREN ? 1 : response == AcousticResponseProfile.EXPLOSION ? 0.94F : 0.955F));
 		schedule(new ScheduledAcousticSound(clientTick + delay, playbackPosition,
 			reflectedSound.soundEventId(), payload.soundSource(), (float) volume, pitch,
 			payload.randomSeed() ^ reflectedSound.soundEventId().hashCode() ^ seedSalt, true));

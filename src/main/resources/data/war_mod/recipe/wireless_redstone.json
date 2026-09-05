@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "redstone",
+  "pattern": [
+    " C ",
+    "RQR",
+    "SSS"
+  ],
+  "key": {
+    "C": "minecraft:copper_ingot",
+    "R": "minecraft:redstone",
+    "Q": "minecraft:quartz",
+    "S": "minecraft:stone"
+  },
+  "result": {
+    "id": "war_mod:wireless_redstone",
+    "count": 2
+  }
+}

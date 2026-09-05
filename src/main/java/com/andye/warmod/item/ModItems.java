@@ -128,6 +128,12 @@ public final class ModItems {
     public static final Item STRATEGIC_NUCLEAR_CLUSTER_MISSILE_WARHEAD = new Item(properties(key("strategic_nuclear_cluster_missile_warhead"), 64));
     public static final Item HEAVY_NUCLEAR_MISSILE_WARHEAD = new Item(properties(key("heavy_nuclear_missile_warhead"), 64));
     public static final Item HEAVY_NUCLEAR_CLUSTER_MISSILE_WARHEAD = new Item(properties(key("heavy_nuclear_cluster_missile_warhead"), 64));
+    public static final ResourceKey<Item> RED_CAGE_LIGHT_KEY = key("red_cage_light");
+    public static final Item RED_CAGE_LIGHT = new BlockItem(ModBlocks.RED_CAGE_LIGHT, properties(RED_CAGE_LIGHT_KEY, 64));
+    public static final ResourceKey<Item> AIR_RAID_SIREN_KEY = key("air_raid_siren");
+    public static final Item AIR_RAID_SIREN = new BlockItem(ModBlocks.AIR_RAID_SIREN, properties(AIR_RAID_SIREN_KEY, 64));
+    public static final ResourceKey<Item> WIRELESS_REDSTONE_KEY = key("wireless_redstone");
+    public static final Item WIRELESS_REDSTONE = new BlockItem(ModBlocks.WIRELESS_REDSTONE, properties(WIRELESS_REDSTONE_KEY, 64));
     private static boolean registered;
 
     private ModItems() {
@@ -162,6 +168,10 @@ public final class ModItems {
         register(PIPE_WRENCH_KEY, PIPE_WRENCH);
         register(ARTILLERY_CANNON_KEY, ARTILLERY_CANNON);
         register(LAUNCH_CONTROLLER_KEY, LAUNCH_CONTROLLER);
+        register(RED_CAGE_LIGHT_KEY, RED_CAGE_LIGHT);
+        register(AIR_RAID_SIREN_KEY, AIR_RAID_SIREN);
+        register(WIRELESS_REDSTONE_KEY, WIRELESS_REDSTONE);
+
         register(FIRE_DEBUG_STICK_KEY, FIRE_DEBUG_STICK);
         register(FIRE_HOSE_KEY, FIRE_HOSE);
         register(FIRE_EXTINGUISHER_KEY, FIRE_EXTINGUISHER);

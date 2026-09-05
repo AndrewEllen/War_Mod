@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "redstone",
+  "pattern": [
+    "III",
+    "IGI",
+    "CRC"
+  ],
+  "key": {
+    "I": "minecraft:iron_bars",
+    "G": "minecraft:red_stained_glass",
+    "C": "minecraft:copper_ingot",
+    "R": "minecraft:redstone"
+  },
+  "result": {
+    "id": "war_mod:red_cage_light",
+    "count": 2
+  }
+}

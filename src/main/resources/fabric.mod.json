@@ -16,7 +16,7 @@
 	},
 	"mixins": [
 		"war_mod.mixins.json",
-		"war_mod.client.mixins.json"
+		{"config": "war_mod.client.mixins.json", "environment": "client"}
 	],
 	"depends": {
 		"fabricloader": ">=0.19.3",

@@ -1,6 +1,9 @@
 {
   "replace": false,
   "values": [
-    "war_mod:launch_controller"
+    "war_mod:launch_controller",
+    "war_mod:red_cage_light",
+    "war_mod:air_raid_siren",
+    "war_mod:wireless_redstone"
   ]
 }

@@ -60,6 +60,7 @@ public final class WarModClient implements ClientModInitializer {
 	@Override
 	public void onInitializeClient() {
 		ClientAcousticNetworking.register();
+        com.andye.warmod.civildefence.client.CivilDefenceClient.register();
 		ClientWarheadNetworking.register();
 		ClientNuclearTerrainObscurationNetworking.register();
 		ClientFireNetworking.register();

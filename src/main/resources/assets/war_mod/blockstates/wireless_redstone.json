@@ -1,0 +1,180 @@
+{
+  "multipart": [
+    {
+      "when": {
+        "receiver": "false",
+        "facing": "north",
+        "power": "0"
+      },
+      "apply": {
+        "model": "war_mod:block/wireless_redstone_sender",
+        "y": 0
+      }
+    },
+    {
+      "when": {
+        "receiver": "false",
+        "facing": "north",
+        "power": "1|2|3|4|5|6|7|8|9|10|11|12|13|14|15"
+      },
+      "apply": {
+        "model": "war_mod:block/wireless_redstone_sender_on",
+        "y": 0
+      }
+    },
+    {
+      "when": {
+        "receiver": "false",
+        "facing": "east",
+        "power": "0"
+      },
+      "apply": {
+        "model": "war_mod:block/wireless_redstone_sender",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "receiver": "false",
+        "facing": "east",
+        "power": "1|2|3|4|5|6|7|8|9|10|11|12|13|14|15"
+      },
+      "apply": {
+        "model": "war_mod:block/wireless_redstone_sender_on",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "receiver": "false",
+        "facing": "south",
+        "power": "0"
+      },
+      "apply": {
+        "model": "war_mod:block/wireless_redstone_sender",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "receiver": "false",
+        "facing": "south",
+        "power": "1|2|3|4|5|6|7|8|9|10|11|12|13|14|15"
+      },
+      "apply": {
+        "model": "war_mod:block/wireless_redstone_sender_on",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "receiver": "false",
+        "facing": "west",
+        "power": "0"
+      },
+      "apply": {
+        "model": "war_mod:block/wireless_redstone_sender",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "receiver": "false",
+        "facing": "west",
+        "power": "1|2|3|4|5|6|7|8|9|10|11|12|13|14|15"
+      },
+      "apply": {
+        "model": "war_mod:block/wireless_redstone_sender_on",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "receiver": "true",
+        "facing": "north",
+        "power": "0"
+      },
+      "apply": {
+        "model": "war_mod:block/wireless_redstone_receiver",
+        "y": 0
+      }
+    },
+    {
+      "when": {
+        "receiver": "true",
+        "facing": "north",
+        "power": "1|2|3|4|5|6|7|8|9|10|11|12|13|14|15"
+      },
+      "apply": {
+        "model": "war_mod:block/wireless_redstone_receiver_on",
+        "y": 0
+      }
+    },
+    {
+      "when": {
+        "receiver": "true",
+        "facing": "east",
+        "power": "0"
+      },
+      "apply": {
+        "model": "war_mod:block/wireless_redstone_receiver",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "receiver": "true",
+        "facing": "east",
+        "power": "1|2|3|4|5|6|7|8|9|10|11|12|13|14|15"
+      },
+      "apply": {
+        "model": "war_mod:block/wireless_redstone_receiver_on",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "receiver": "true",
+        "facing": "south",
+        "power": "0"
+      },
+      "apply": {
+        "model": "war_mod:block/wireless_redstone_receiver",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "receiver": "true",
+        "facing": "south",
+        "power": "1|2|3|4|5|6|7|8|9|10|11|12|13|14|15"
+      },
+      "apply": {
+        "model": "war_mod:block/wireless_redstone_receiver_on",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "receiver": "true",
+        "facing": "west",
+        "power": "0"
+      },
+      "apply": {
+        "model": "war_mod:block/wireless_redstone_receiver",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "receiver": "true",
+        "facing": "west",
+        "power": "1|2|3|4|5|6|7|8|9|10|11|12|13|14|15"
+      },
+      "apply": {
+        "model": "war_mod:block/wireless_redstone_receiver_on",
+        "y": 270
+      }
+    }
+  ]
+}

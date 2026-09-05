@@ -39,6 +39,10 @@ public final class ModBlockEntities {
 
     public static final ResourceKey<BlockEntityType<?>> MISSILE_WORKBENCH_KEY = key("missile_workbench");
     public static final BlockEntityType<MissileWorkbenchBlockEntity> MISSILE_WORKBENCH = new BlockEntityType<>(MissileWorkbenchBlockEntity::new, Set.of(ModBlocks.MISSILE_WORKBENCH));
+    public static final ResourceKey<BlockEntityType<?>> AIR_RAID_SIREN_KEY = key("air_raid_siren");
+    public static final BlockEntityType<AirRaidSirenBlockEntity> AIR_RAID_SIREN = new BlockEntityType<>(AirRaidSirenBlockEntity::new, Set.of(ModBlocks.AIR_RAID_SIREN));
+    public static final ResourceKey<BlockEntityType<?>> WIRELESS_REDSTONE_KEY = key("wireless_redstone");
+    public static final BlockEntityType<WirelessRedstoneBlockEntity> WIRELESS_REDSTONE = new BlockEntityType<>(WirelessRedstoneBlockEntity::new, Set.of(ModBlocks.WIRELESS_REDSTONE));
     private static boolean registered;
 
     private ModBlockEntities() {
@@ -57,6 +61,8 @@ public final class ModBlockEntities {
         Registry.register(BuiltInRegistries.BLOCK_ENTITY_TYPE, RADAR_DISPLAY_PANEL_KEY, RADAR_DISPLAY_PANEL);
         Registry.register(BuiltInRegistries.BLOCK_ENTITY_TYPE, ITEM_PIPE_KEY, ITEM_PIPE);
         Registry.register(BuiltInRegistries.BLOCK_ENTITY_TYPE, MISSILE_WORKBENCH_KEY, MISSILE_WORKBENCH);
+        Registry.register(BuiltInRegistries.BLOCK_ENTITY_TYPE, AIR_RAID_SIREN_KEY, AIR_RAID_SIREN);
+        Registry.register(BuiltInRegistries.BLOCK_ENTITY_TYPE, WIRELESS_REDSTONE_KEY, WIRELESS_REDSTONE);
         registered = true;
     }
 

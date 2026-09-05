@@ -7,6 +7,7 @@ package com.andye.warmod.acoustics.model;
  */
 public enum AcousticResponseProfile {
 	STANDARD(0.58, 0.22, 0.050, 0.014, 0.24, 1.00, 0.24, 2, false),
+	SIREN(0.45, 0.14, 0.0, 0.0, 0.28, 1.40, 0.35, 3, true),
 	FIREARM(0.54, 0.18, 0.045, 0.012, 0.28, 1.00, 0.22, 2, true),
 	IMPACT(0.60, 0.20, 0.052, 0.014, 0.24, 1.10, 0.26, 2, false),
 	EXPLOSION(0.24, 0.07, 0.018, 0.005, 0.56, 1.62, 0.48, 3, true);

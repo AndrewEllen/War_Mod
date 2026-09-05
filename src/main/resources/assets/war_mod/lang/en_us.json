@@ -117,5 +117,9 @@
   "block.war_mod.heavy_nuclear_tnt": "Heavy Nuclear Explosive",
   "item.war_mod.heavy_nuclear_tnt": "Heavy Nuclear Explosive",
   "block.war_mod.heavy_nuclear_cluster_tnt": "Heavy Nuclear Cluster Explosive",
-  "item.war_mod.heavy_nuclear_cluster_tnt": "Heavy Nuclear Cluster Explosive"
+  "item.war_mod.heavy_nuclear_cluster_tnt": "Heavy Nuclear Cluster Explosive",
+  "block.war_mod.red_cage_light": "Red Cage Light",
+  "block.war_mod.air_raid_siren": "Air Raid Siren",
+  "block.war_mod.wireless_redstone": "Wireless Redstone",
+  "subtitles.war_mod.air_raid_siren": "Air raid siren wails"
 }

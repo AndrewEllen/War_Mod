@@ -69,6 +69,9 @@ public final class WarMod implements ModInitializer {
     public void onInitialize() {
         ModSoundEvents.register();
         AcousticSounds.register();
+        com.andye.warmod.civildefence.SirenAcoustics.register();
+        com.andye.warmod.civildefence.WirelessNetworking.register();
+        com.andye.warmod.civildefence.WirelessRedstoneNetwork.register();
         AcousticNetworking.registerPayloadTypes();
         AntiAirNetworking.register();
         PhalanxNetworking.register();
