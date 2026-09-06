@@ -18,6 +18,7 @@ public final class PhalanxMenu extends AbstractContainerMenu {
 
     private final BlockPos centre;
     private final @Nullable PhalanxBlockEntity turret;
+    private final net.minecraft.world.inventory.DataSlot takeoverPermission;
 
     public PhalanxMenu(
         final int id,
@@ -53,6 +54,8 @@ public final class PhalanxMenu extends AbstractContainerMenu {
 
         this.centre = centre;
         turret = phalanx;
+        takeoverPermission = addDataSlot(
+            com.andye.warmod.defence.DefenceOwnershipPermissions.takeoverPermission(inventory.player));
 
         var container = phalanx == null
             ? new SimpleContainer(TURRET_SLOT_COUNT)
@@ -141,6 +144,10 @@ public final class PhalanxMenu extends AbstractContainerMenu {
 
     public BlockPos centre() {
         return centre;
+    }
+
+    public boolean canTakeOwnership() {
+        return takeoverPermission.get() != 0;
     }
 
     public java.util.UUID turretId() {

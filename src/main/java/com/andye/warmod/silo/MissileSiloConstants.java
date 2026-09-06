@@ -5,7 +5,7 @@ public final class MissileSiloConstants {
     public static final int STRUCTURE_DEPTH = 5;
     public static final int MAX_MISSILES = 16;
     public static final int MISSILE_ITEM_STACK_SIZE = 16;
-    public static final int MAX_FORCE_LOADED_SILOS_PER_LEVEL = 256;
+    public static final int MAX_REGISTERED_SILOS_PER_LEVEL = 256;
     public static final int MAX_PENDING_LAUNCHES_PER_LEVEL = 64;
     public static final int TARGET_PREPARATION_TIMEOUT_TICKS = 400;
     public static final int OPENING_ANIMATION_TICKS = 24;

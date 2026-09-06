@@ -256,8 +256,9 @@ public final class MissileSiloScreen extends AbstractContainerScreen<MissileSilo
 
     private DefenceOwnershipAction currentOwnershipAction() {
         MissileSiloBlockEntity silo = menu.silo();
-        return silo == null || silo.ownership().ownerPlayerId() == null
-                ? DefenceOwnershipAction.CLAIM : DefenceOwnershipAction.UNCLAIM;
+        return silo != null && minecraft.player != null
+                && silo.ownership().isOwner(minecraft.player.getUUID())
+                ? DefenceOwnershipAction.UNCLAIM : DefenceOwnershipAction.CLAIM;
     }
 
     private void apply() {
@@ -311,8 +312,9 @@ public final class MissileSiloScreen extends AbstractContainerScreen<MissileSilo
         boolean unclaimed = ownership.ownerPlayerId() == null;
         boolean owner = !unclaimed && minecraft.player != null
                 && ownership.isOwner(minecraft.player.getUUID());
-        ownershipButton.setMessage(Component.literal(unclaimed ? "Claim" : "Unclaim"));
-        ownershipButton.active = ownershipExpanded && (unclaimed || owner);
+        ownershipButton.setMessage(Component.literal(owner ? "Unclaim" : "Claim"));
+        ownershipButton.active = ownershipExpanded && silo != null
+                && (unclaimed || owner || menu.canTakeOwnership());
         allyField.active = ownershipExpanded && owner;
         addAllyButton.active = ownershipExpanded && owner;
         removeAllyButton.active = ownershipExpanded && owner;

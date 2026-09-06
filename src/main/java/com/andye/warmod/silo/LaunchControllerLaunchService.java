@@ -1,10 +1,7 @@
 package com.andye.warmod.silo;
 
 import com.andye.warmod.WarMod;
-import com.andye.warmod.block.ModBlocks;
-import com.andye.warmod.block.MissileSiloBlock;
 import com.andye.warmod.block.entity.LaunchControllerBlockEntity;
-import com.andye.warmod.block.entity.MissileSiloBlockEntity;
 import com.andye.warmod.item.component.LinkedSilo;
 import com.andye.warmod.item.component.TargetCoordinates;
 import java.util.ArrayList;
@@ -90,20 +87,9 @@ public final class LaunchControllerLaunchService {
             );
         }
 
-        var state = level.getBlockState(link.centre());
-        MissileSiloBlockEntity silo = state.is(ModBlocks.MISSILE_SILO)
-            ? MissileSiloBlock.resolve(level, link.centre(), state)
-            : null;
-        if (silo == null || !silo.siloId().equals(link.siloId())) {
-            return LaunchControllerSiloResult.failed(
-                link,
-                "Linked silo no longer exists"
-            );
-        }
-
         MissileSiloLaunchResult launch = MissileSiloLaunchService.requestLaunch(
             level,
-            silo,
+            link,
             trigger,
             playerId,
             playerName,

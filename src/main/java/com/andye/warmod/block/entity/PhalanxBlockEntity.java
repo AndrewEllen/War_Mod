@@ -174,7 +174,7 @@ public final class PhalanxBlockEntity
     }
 
     public boolean claimOwnership(final ServerPlayer actor) {
-        if (ownerId != null) return false;
+        if (!com.andye.warmod.defence.DefenceOwnershipPermissions.canClaim(ownerId, actor)) return false;
         ownerId = actor.getUUID();
         ownerName = actor.getGameProfile().name();
         allies.clear();

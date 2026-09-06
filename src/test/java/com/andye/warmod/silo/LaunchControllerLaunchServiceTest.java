@@ -13,6 +13,12 @@ import net.minecraft.world.level.Level;
 import org.junit.jupiter.api.Test;
 
 final class LaunchControllerLaunchServiceTest {
+    @org.junit.jupiter.api.BeforeAll
+    static void bootstrap() {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+    }
+
     @Test
     void dispatchContinuesAfterOneSiloThrows() {
         List<LinkedSilo> links = List.of(link(0), link(1), link(2));

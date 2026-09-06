@@ -12,28 +12,30 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 
 public final class MissileSiloChunkTicketManager {
+    // Radius 2 is level 31: the silo must actually tick while opening, firing and resetting.
+    private static final int SIMULATION_TICKET_RADIUS = 2;
     private static final Map<ServerLevel, Map<ChunkPos, Integer>> REFERENCES = new WeakHashMap<>();
-    private static final Map<ServerLevel, Map<UUID, Set<ChunkPos>>> SILOS = new WeakHashMap<>();
+    private static final Map<ServerLevel, Map<UUID, LaunchLease>> SILOS = new WeakHashMap<>();
+    private record LaunchLease(net.minecraft.core.BlockPos centre, Set<ChunkPos> chunks, long resetDeadline) { }
 
     private MissileSiloChunkTicketManager() {
     }
 
-    public static synchronized boolean registerSilo(final ServerLevel level, final UUID siloId,
+    public static synchronized boolean acquireLaunch(final ServerLevel level, final UUID siloId,
         final net.minecraft.core.BlockPos centre, final Direction facing) {
-        Map<UUID, Set<ChunkPos>> silos = SILOS.computeIfAbsent(level, ignored -> new LinkedHashMap<>());
-        if (!silos.containsKey(siloId) && silos.size() >= MissileSiloConstants.MAX_FORCE_LOADED_SILOS_PER_LEVEL) return false;
-        if (silos.containsKey(siloId)) return true;
+        Map<UUID, LaunchLease> silos = SILOS.computeIfAbsent(level, ignored -> new LinkedHashMap<>());
+        if (silos.size() >= MissileSiloConstants.MAX_PENDING_LAUNCHES_PER_LEVEL || silos.containsKey(siloId)) return false;
         Set<ChunkPos> chunks = MissileSiloStructure.footprintChunks(centre, facing);
         acquireFootprint(level, chunks);
-        silos.put(siloId, chunks);
+        silos.put(siloId, new LaunchLease(centre.immutable(), chunks, Long.MAX_VALUE));
         return true;
     }
 
     public static synchronized void unregisterSilo(final ServerLevel level, final UUID siloId) {
-        Map<UUID, Set<ChunkPos>> silos = SILOS.get(level);
+        Map<UUID, LaunchLease> silos = SILOS.get(level);
         if (silos == null) return;
-        Set<ChunkPos> chunks = silos.remove(siloId);
-        if (chunks != null) releaseFootprint(level, chunks);
+        LaunchLease lease = silos.remove(siloId);
+        if (lease != null) releaseFootprint(level, lease.chunks());
         if (silos.isEmpty()) SILOS.remove(level);
     }
 
@@ -41,7 +43,7 @@ public final class MissileSiloChunkTicketManager {
         Map<ChunkPos, Integer> references = REFERENCES.computeIfAbsent(level, ignored -> new HashMap<>());
         for (ChunkPos chunk : chunks) {
             int count = references.getOrDefault(chunk, 0);
-            if (count == 0) level.getChunkSource().addTicketWithRadius(MissileSiloChunkTicketType.SILO, chunk, 0);
+            if (count == 0) level.getChunkSource().addTicketWithRadius(MissileSiloChunkTicketType.SILO, chunk, SIMULATION_TICKET_RADIUS);
             references.put(chunk, count + 1);
         }
     }
@@ -53,15 +55,46 @@ public final class MissileSiloChunkTicketManager {
             int count = references.getOrDefault(chunk, 0);
             if (count <= 1) {
                 references.remove(chunk);
-                level.getChunkSource().removeTicketWithRadius(MissileSiloChunkTicketType.SILO, chunk, 0);
+                level.getChunkSource().removeTicketWithRadius(MissileSiloChunkTicketType.SILO, chunk, SIMULATION_TICKET_RADIUS);
             } else references.put(chunk, count - 1);
         }
         if (references.isEmpty()) REFERENCES.remove(level);
     }
 
-    public static synchronized void restoreSavedSilos(final ServerLevel level) {
-        for (MissileSiloRecord record : MissileSiloSavedData.get(level).records())
-            registerSilo(level, record.siloId(), record.centre(), Direction.NORTH);
+    public static synchronized boolean hasLaunch(final ServerLevel level, final UUID siloId) {
+        Map<UUID, LaunchLease> silos = SILOS.get(level);
+        LaunchLease lease = silos == null ? null : silos.get(siloId);
+        if (lease != null && lease.resetDeadline() != Long.MAX_VALUE && !resetting(level, siloId, lease)) {
+            // A queued redstone pulse can arrive in the same tick that reload finishes.
+            unregisterSilo(level, siloId);
+            return false;
+        }
+        return lease != null;
+    }
+
+    public static synchronized void retainForReset(final ServerLevel level, final UUID siloId) {
+        Map<UUID, LaunchLease> silos = SILOS.get(level);
+        if (silos == null) return;
+        LaunchLease lease = silos.get(siloId);
+        if (lease != null) silos.put(siloId, new LaunchLease(lease.centre(), lease.chunks(), level.getGameTime() + 600));
+    }
+
+    public static synchronized void tick(final ServerLevel level) {
+        Map<UUID, LaunchLease> silos = SILOS.get(level);
+        if (silos == null) return;
+        for (var entry : java.util.List.copyOf(silos.entrySet())) {
+            LaunchLease lease = entry.getValue();
+            if (lease.resetDeadline() == Long.MAX_VALUE) continue;
+            if (!resetting(level, entry.getKey(), lease) || level.getGameTime() >= lease.resetDeadline()) unregisterSilo(level, entry.getKey());
+        }
+    }
+
+    private static boolean resetting(ServerLevel level, UUID siloId, LaunchLease lease) {
+        return level.getBlockEntity(lease.centre()) instanceof com.andye.warmod.block.entity.MissileSiloBlockEntity silo
+            && silo.siloId().equals(siloId)
+            && (silo.siloState() == com.andye.warmod.block.MissileSiloState.LAUNCHING
+                || silo.siloState() == com.andye.warmod.block.MissileSiloState.COOLDOWN
+                || silo.siloState() == com.andye.warmod.block.MissileSiloState.RELOADING);
     }
 
     public static synchronized void validateLoadedSilos(final ServerLevel level) {
@@ -80,13 +113,13 @@ public final class MissileSiloChunkTicketManager {
     public static synchronized void clearRuntimeState() {
         for (Map.Entry<ServerLevel, Map<ChunkPos, Integer>> entry : REFERENCES.entrySet())
             for (ChunkPos chunk : entry.getValue().keySet())
-                entry.getKey().getChunkSource().removeTicketWithRadius(MissileSiloChunkTicketType.SILO, chunk, 0);
+                entry.getKey().getChunkSource().removeTicketWithRadius(MissileSiloChunkTicketType.SILO, chunk, SIMULATION_TICKET_RADIUS);
         REFERENCES.clear();
         SILOS.clear();
     }
 
     public static synchronized int registeredCount(final ServerLevel level) {
-        Map<UUID, Set<ChunkPos>> silos = SILOS.get(level);
+        Map<UUID, LaunchLease> silos = SILOS.get(level);
         return silos == null ? 0 : silos.size();
     }
 }

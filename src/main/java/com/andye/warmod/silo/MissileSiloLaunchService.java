@@ -14,6 +14,7 @@ import com.andye.warmod.icbm.IcbmChunkTicketRegistry;
 import com.andye.warmod.icbm.IcbmLaunchService;
 import com.andye.warmod.defence.MissileAffiliation;
 import com.andye.warmod.item.component.TargetCoordinates;
+import com.andye.warmod.item.component.LinkedSilo;
 
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
@@ -34,6 +35,10 @@ import java.util.WeakHashMap;
 public final class MissileSiloLaunchService {
     private static final Map<ServerLevel, LinkedHashMap<UUID, MissileSiloLaunchRequest>> PENDING =
             new WeakHashMap<>();
+    private static final Map<ServerLevel, LinkedHashMap<UUID, Activation>> ACTIVATING = new WeakHashMap<>();
+    private record Activation(UUID requestId, LinkedSilo link, MissileSiloLaunchTrigger trigger,
+        @Nullable UUID player, @Nullable String name, @Nullable TargetCoordinates target,
+        long created, Set<ChunkPos> footprint) { }
 
     private MissileSiloLaunchService() {}
 
@@ -44,6 +49,30 @@ public final class MissileSiloLaunchService {
             @Nullable UUID player,
             @Nullable String name,
             @Nullable TargetCoordinates override) {
+        return requestLaunch(level, new LinkedSilo(level.dimension(), silo.getBlockPos(), silo.siloId()), trigger, player, name, override);
+    }
+
+    /** Every launch trigger enters here before looking up an unloaded silo's block entity. */
+    public static synchronized MissileSiloLaunchResult requestLaunch(
+            ServerLevel level, LinkedSilo link, MissileSiloLaunchTrigger trigger,
+            @Nullable UUID player, @Nullable String name, @Nullable TargetCoordinates target) {
+        if (!link.isValid() || !link.dimension().equals(level.dimension())
+            || !level.getWorldBorder().isWithinBounds(link.centre()) || level.isOutsideBuildHeight(link.centre()))
+            return fail(MissileSiloLaunchFailure.INVALID_STRUCTURE, "Linked silo is in another dimension or invalid");
+        if (MissileSiloChunkTicketManager.hasLaunch(level, link.siloId()))
+            return fail(MissileSiloLaunchFailure.BUSY, "Silo already has a launch in progress");
+        if (!MissileSiloChunkTicketManager.acquireLaunch(level, link.siloId(), link.centre(), net.minecraft.core.Direction.NORTH))
+            return fail(MissileSiloLaunchFailure.TOO_MANY_PENDING_LAUNCHES, "Too many active silo launches");
+        UUID requestId = UUID.randomUUID();
+        Set<ChunkPos> footprint = MissileSiloStructure.footprintChunks(link.centre(), net.minecraft.core.Direction.NORTH);
+        ACTIVATING.computeIfAbsent(level, ignored -> new LinkedHashMap<>()).put(link.siloId(),
+            new Activation(requestId, link, trigger, player, name, target, level.getGameTime(), footprint));
+        return new MissileSiloLaunchResult(true, MissileSiloLaunchFailure.NONE, "Launch queued; loading silo", requestId);
+    }
+
+    private static MissileSiloLaunchResult beginLaunch(
+            ServerLevel level, MissileSiloBlockEntity silo, MissileSiloLaunchTrigger trigger,
+            @Nullable UUID player, @Nullable String name, @Nullable TargetCoordinates override) {
         if (silo.pendingLaunchRequestId() != null
                 || EnumSet.of(
                                 MissileSiloState.LAUNCHING,
@@ -154,6 +183,7 @@ public final class MissileSiloLaunchService {
     }
 
     public static synchronized void tick(ServerLevel level) {
+        activateLoadedSilos(level);
         var requests = PENDING.get(level);
         if (requests == null) return;
         var iterator = requests.values().iterator();
@@ -224,7 +254,7 @@ public final class MissileSiloLaunchService {
                                         tier,
                                         collision(silo),
                                         silo.ownership());
-                release(level, request);
+                release(level, request, launch.isPresent());
                 iterator.remove();
                 if (launch.isPresent()) {
                     silo.launchAccepted(launch.get().flightPlan().interceptorId());
@@ -250,7 +280,7 @@ public final class MissileSiloLaunchService {
                             silo.siloId(),
                             silo.getBlockPos(),
                             tier);
-            release(level, request);
+            release(level, request, result.isPresent());
             iterator.remove();
             if (result.isPresent()) {
                 com.andye.warmod.warhead.StrategicMissilePayloadRegistry.put(
@@ -275,6 +305,15 @@ public final class MissileSiloLaunchService {
     }
 
     public static synchronized void cancel(ServerLevel level, UUID siloId, String reason) {
+        var activating = ACTIVATING.get(level);
+        if (activating != null) {
+            Activation removed = activating.remove(siloId);
+            if (removed != null) {
+                MissileSiloChunkTicketManager.unregisterSilo(level, siloId);
+                notify(level, removed.player(), reason);
+            }
+            if (activating.isEmpty()) ACTIVATING.remove(level);
+        }
         var pending = PENDING.get(level);
         if (pending == null) return;
         var iterator = pending.values().iterator();
@@ -293,6 +332,9 @@ public final class MissileSiloLaunchService {
     }
 
     public static synchronized void stop() {
+        for (var entry : ACTIVATING.entrySet()) for (Activation activation : entry.getValue().values())
+            MissileSiloChunkTicketManager.unregisterSilo(entry.getKey(), activation.link().siloId());
+        ACTIVATING.clear();
         for (var entry : PENDING.entrySet())
             for (var request : entry.getValue().values()) {
                 release(entry.getKey(), request);
@@ -343,14 +385,51 @@ public final class MissileSiloLaunchService {
     }
 
     private static boolean allLoaded(ServerLevel level, Set<ChunkPos> positions) {
-        for (var position : positions)
-            if (level.getChunkSource().getChunkNow(position.x(), position.z()) == null)
-                return false;
-        return true;
+        return IcbmChunkTicketRegistry.allLoaded(level, positions);
     }
 
     private static void release(ServerLevel level, MissileSiloLaunchRequest request) {
+        release(level, request, false);
+    }
+
+    private static void release(ServerLevel level, MissileSiloLaunchRequest request, boolean launched) {
         IcbmChunkTicketRegistry.releaseAll(level, request.temporaryTickets());
+        if (launched) MissileSiloChunkTicketManager.retainForReset(level, request.siloId());
+        else MissileSiloChunkTicketManager.unregisterSilo(level, request.siloId());
+    }
+
+    private static void activateLoadedSilos(ServerLevel level) {
+        var queued = ACTIVATING.get(level);
+        if (queued == null) return;
+        var iterator = queued.values().iterator();
+        while (iterator.hasNext()) {
+            Activation activation = iterator.next();
+            if (level.getGameTime() - activation.created() >= MissileSiloConstants.TARGET_PREPARATION_TIMEOUT_TICKS) {
+                MissileSiloChunkTicketManager.unregisterSilo(level, activation.link().siloId());
+                notify(level, activation.player(), "Silo area did not load; launch cancelled");
+                iterator.remove();
+                continue;
+            }
+            if (!allLoaded(level, activation.footprint())) continue;
+            iterator.remove();
+            boolean accepted = false;
+            try {
+                if (!(level.getBlockEntity(activation.link().centre()) instanceof MissileSiloBlockEntity silo)
+                    || !silo.siloId().equals(activation.link().siloId())) {
+                    notify(level, activation.player(), "Linked silo no longer exists");
+                    continue;
+                }
+                MissileSiloLaunchResult result = beginLaunch(level, silo, activation.trigger(), activation.player(), activation.name(), activation.target());
+                accepted = result.accepted();
+                if (!accepted) notify(level, activation.player(), result.message());
+            } catch (RuntimeException failure) {
+                com.andye.warmod.WarMod.LOGGER.warn("Failed to activate silo {} at {}", activation.link().siloId(), activation.link().centre(), failure);
+                notify(level, activation.player(), "Silo launch preparation failed");
+            } finally {
+                if (!accepted) MissileSiloChunkTicketManager.unregisterSilo(level, activation.link().siloId());
+            }
+        }
+        if (queued.isEmpty()) ACTIVATING.remove(level);
     }
 
     private static MissileSiloLaunchResult fail(MissileSiloLaunchFailure failure, String message) {

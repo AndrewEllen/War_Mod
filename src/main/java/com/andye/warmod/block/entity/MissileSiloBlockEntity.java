@@ -272,7 +272,7 @@ public final class MissileSiloBlockEntity extends BlockEntity implements Worldly
     }
 
     public boolean claimOwnership(final ServerPlayer actor) {
-        if (this.ownerPlayerId != null) return false;
+        if (!com.andye.warmod.defence.DefenceOwnershipPermissions.canClaim(this.ownerPlayerId, actor)) return false;
         this.ownerPlayerId = actor.getUUID();
         this.ownerDisplayName = actor.getGameProfile().name();
         this.allies.clear();

@@ -52,11 +52,9 @@ public final class RemoteLaunchDesignatorItem extends Item {
                 ));
                 return InteractionResult.FAIL;
             }
-            var state = level.getBlockState(selectedSilo.centre());
-            MissileSiloBlockEntity silo = state.is(ModBlocks.MISSILE_SILO)
-                ? MissileSiloBlock.resolve(level, selectedSilo.centre(), state)
-                : null;
-            if (silo == null || !silo.siloId().equals(selectedSilo.siloId())) {
+            boolean recorded = com.andye.warmod.silo.MissileSiloSavedData.get(level).records().stream()
+                .anyMatch(record -> record.siloId().equals(selectedSilo.siloId()) && record.centre().equals(selectedSilo.centre()));
+            if (!recorded) {
                 player.sendSystemMessage(Component.literal(
                     "Selected silo no longer exists"
                 ));
@@ -134,15 +132,8 @@ public final class RemoteLaunchDesignatorItem extends Item {
             return;
         }
         ServerLevel level = player.level();
-        var state = level.getBlockState(link.centre());
-        MissileSiloBlockEntity silo = state.is(ModBlocks.MISSILE_SILO)
-            ? MissileSiloBlock.resolve(level, link.centre(), state) : null;
-        if (silo == null || !silo.siloId().equals(link.siloId())) {
-            player.sendSystemMessage(Component.literal("Linked silo no longer exists"));
-            return;
-        }
         TargetCoordinates target = new TargetCoordinates(level.dimension(), position);
-        var result = MissileSiloLaunchService.requestLaunch(level, silo, MissileSiloLaunchTrigger.DIRECT_DESIGNATOR,
+        var result = MissileSiloLaunchService.requestLaunch(level, link, MissileSiloLaunchTrigger.DIRECT_DESIGNATOR,
             player.getUUID(), player.getGameProfile().name(), target);
         player.sendSystemMessage(Component.literal(result.message()));
     }

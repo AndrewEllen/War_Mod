@@ -136,8 +136,9 @@ public final class PhalanxScreen
 
     private DefenceOwnershipAction currentOwnershipAction() {
         PhalanxBlockEntity turret = menu.turret();
-        return turret == null || turret.ownership().ownerPlayerId() == null
-                ? DefenceOwnershipAction.CLAIM : DefenceOwnershipAction.UNCLAIM;
+        return turret != null && minecraft.player != null
+                && turret.ownership().isOwner(minecraft.player.getUUID())
+                ? DefenceOwnershipAction.UNCLAIM : DefenceOwnershipAction.CLAIM;
     }
 
     private void sendOwnership(final DefenceOwnershipAction action) {
@@ -160,8 +161,9 @@ public final class PhalanxScreen
         boolean unclaimed = ownership.ownerPlayerId() == null;
         boolean owner = !unclaimed && minecraft.player != null
                 && ownership.isOwner(minecraft.player.getUUID());
-        ownershipButton.setMessage(Component.literal(unclaimed ? "Claim" : "Unclaim"));
-        ownershipButton.active = ownershipExpanded && (unclaimed || owner);
+        ownershipButton.setMessage(Component.literal(owner ? "Unclaim" : "Claim"));
+        ownershipButton.active = ownershipExpanded && turret != null
+                && (unclaimed || owner || menu.canTakeOwnership());
         allyField.active = ownershipExpanded && owner;
         addAllyButton.active = ownershipExpanded && owner;
         removeAllyButton.active = ownershipExpanded && owner;
