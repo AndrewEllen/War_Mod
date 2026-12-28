@@ -143,7 +143,7 @@ public final class WarheadRenderPipelines {
     private static final RenderType IRIS_BLAST = createClamped("war_mod_blast_iris",
         RenderPipelines.BANNER_PATTERN, texture("icbm_exhaust_fringe.png"), true, true);
     // Untagged packs still require the same sorted, read-only depth
-    // state. Only the UV encoding changes with the companion pack.
+    // state. Only opt in to tagged geometry with a compatible program.
     private static final RenderType IRIS_NUCLEAR_SMOKE = createClamped("war_mod_nuclear_smoke_iris",
         RenderPipelines.BANNER_PATTERN, texture("icbm_exhaust_fringe.png"), true, true);
     private static final RenderType IRIS_NUCLEAR_FIRE = irisParticle("war_mod_nuclear_fire_iris",
@@ -203,18 +203,28 @@ public final class WarheadRenderPipelines {
     public static boolean compatibilityRendererActive() { return irisActive; }
 
     private static boolean blastMaterials;
+    private static boolean portable;
+
+    static boolean portable() { return portable; }
+
+    public static boolean portableLayer(RenderType type) {
+        return portable && type == IRIS_BLAST;
+    }
 
     public static boolean hasBlastMaterials() { return blastMaterials; }
 
-    // Only the companion shader decodes material numbers in the U coordinate.
+    // Encode materials only when the live shader program has the decoder.
     public static float blastU(float u, int material) {
         return blastMaterials ? u + 4.0F * material : u;
     }
 
     private static void refreshIrisState() {
         boolean active = IrisShaderState.active();
-        boolean tagged = active && IrisShaderState.hasBlastMaterials();
-        if (active == irisActive && tagged == blastMaterials) return;
+        boolean nativeMaterials = active && IrisShaderState.hasBlastMaterials();
+        boolean fallback = active && !nativeMaterials && !PortableBlastRenderer.failed();
+        boolean tagged = nativeMaterials || fallback;
+        if (active == irisActive && tagged == blastMaterials && fallback == portable) return;
+        portable = fallback;
         blastMaterials = tagged;
         irisActive = active;
         CONE = tagged ? IRIS_BLAST : active ? IRIS_CONE : NORMAL_CONE;

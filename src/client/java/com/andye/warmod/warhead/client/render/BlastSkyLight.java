@@ -16,6 +16,8 @@ public final class BlastSkyLight {
 
     private BlastSkyLight() { }
 
+    static Vector4f snapshot() { return light; }
+
     static void clear() {
         light = DARK;
         GroundRippleRenderer.clear();

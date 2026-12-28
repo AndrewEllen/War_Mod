@@ -17,6 +17,7 @@ import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
+import org.joml.Vector4f;
 import org.lwjgl.system.MemoryStack;
 
 /** Render once after the world (including Iris, if present) and before the hand.
@@ -44,8 +45,8 @@ public final class GroundRippleRenderer {
         }
     }
 
-    private record Front(Wave[] waves, BlastWaterSurface.Pulse water, BlastWaterSurface.Patch patch) {}
-    private static final int BYTES = 2 * 64 + (MAX_FRONTS * 2 + 3) * 16;
+    private record Front(Wave[] waves, BlastWaterSurface.Pulse water, BlastWaterSurface.Patch patch, Vector4f light) {}
+    private static final int BYTES = 2 * 64 + (MAX_FRONTS * 2 + 4) * 16;
     private static GpuTexture waterMap;
     private static GpuTextureView waterView;
     private static BlastWaterSurface.Patch uploaded;
@@ -61,8 +62,13 @@ public final class GroundRippleRenderer {
         front = null;
     }
 
+    static boolean needsSceneLight() {
+        return WarheadRenderPipelines.portable() && BlastSkyLight.snapshot().w > 0.001F;
+    }
+
     static void setFront(Wave[] waves, BlastWaterSurface.Pulse water, BlastWaterSurface.Patch patch) {
-        front = waves[0] == null && patch == null ? null : new Front(waves, water, patch);
+        Vector4f light = needsSceneLight() ? BlastSkyLight.snapshot() : null;
+        front = waves[0] == null && patch == null && light == null ? null : new Front(waves, water, patch, light);
     }
 
     public static void render(GameRenderer renderer) {
@@ -75,7 +81,7 @@ public final class GroundRippleRenderer {
         var camera = renderer.gameRenderState().levelRenderState.cameraRenderState;
         // A shell can refract sky and distant terrain beyond depthFar.
         // An observer inside it can only see the terrain ripple.
-        boolean visible = wave.patch != null;
+        boolean visible = wave.patch != null || wave.light != null;
         for (Wave w : wave.waves) {
             if (w == null) break;
             double range = w.source.length();
@@ -140,16 +146,29 @@ public final class GroundRippleRenderer {
                         .putFloat((float)w.source.z).putFloat(w.radius);
                     bytes.putFloat(land ? w.height : 0).putFloat(w.width).putFloat(w.air).putFloat(0);
                 }
-                if (wave.patch != null) {
-                    var water = wave.water;
+                var water = wave.water;
+                if (water != null && wave.patch != null) {
                     bytes.putFloat((float)water.source().x).putFloat((float)water.source().y)
                         .putFloat((float)water.source().z).putFloat(water.radius());
+                } else {
+                    bytes.putLong(0).putLong(0);
+                }
+                if (wave.patch != null) {
                     bytes.putFloat((float)(camera.pos.x - wave.patch.x())).putFloat((float)(camera.pos.z - wave.patch.z()))
                         .putFloat((float)camera.pos.y).putFloat((float)(wave.patch.plane() - camera.pos.y));
+                } else {
+                    bytes.putLong(0).putLong(0);
+                }
+                if (water != null && wave.patch != null) {
                     bytes.putFloat(water.speed()).putFloat(water.reach()).putFloat(water.strength())
                         .putFloat(BlastWaterSurface.DECAY_TICKS);
                 } else {
-                    for (int i = 0; i < 12; i++) bytes.putFloat(0);
+                    bytes.putLong(0).putLong(0);
+                }
+                if (wave.light != null) {
+                    bytes.putFloat(wave.light.x).putFloat(wave.light.y).putFloat(wave.light.z).putFloat(wave.light.w);
+                } else {
+                    bytes.putLong(0).putLong(0);
                 }
                 commands.writeToBuffer(parameters.slice(), bytes.flip());
             }

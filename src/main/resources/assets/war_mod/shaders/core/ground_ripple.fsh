@@ -14,6 +14,7 @@ layout(std140) uniform WaveInfo {
     vec4 waterFront; // relative origin and signed radius
     vec4 patchOrigin; // camera XZ in patch, camera Y, nearest plane relative Y
     vec4 pulse; // signed pressure speed, reach, amplitude, settling duration
+    vec4 blastLight; // camera-relative world position and strength for other packs
 };
 in vec2 texCoord;
 out vec4 fragColor;
@@ -22,6 +23,7 @@ out vec4 fragColor;
 // Intersect the ray with the nearest loaded fluid plane, then check the actual
 // block at the intersection. Reject land, foreground objects and dry columns.
 bool waterHit(vec3 pos, out vec3 hit) {
+    hit = vec3(0.0);
     if (pos.y >= -0.001 || patchOrigin.w >= 0.0) return false;
     hit = pos * (patchOrigin.w / pos.y);
     vec2 cell = hit.xz + patchOrigin.xy;
@@ -29,6 +31,26 @@ bool waterHit(vec3 pos, out vec3 hit) {
     float h = texelFetch(SurfaceHeight, ivec2(cell), 0).r - patchOrigin.z;
     if (abs(h - patchOrigin.w) > 0.18 || pos.y > h + 0.18) return false;
     return true;
+}
+
+// Other packs have already composited and exposed their scene. Add warm
+// scatter in display space without prescribing their sky colour or their fog.
+vec3 relight(vec3 color, vec3 ray, bool sky, bool water) {
+    if (blastLight.w <= 0.0) return color;
+    vec3 source = normalize(blastLight.xyz + vec3(0, 22, 0));
+    float facing = max(0.0, dot(source, ray));
+    float horizon = exp(-3.6 * abs(ray.y));
+    vec3 warm = vec3(1.0, 0.44, 0.19);
+    vec3 glow = mix(warm, vec3(1.0, 0.85, 0.56), pow(facing, 32.0));
+    float scatter = 0.14 + horizon * (0.28 + 0.65 * facing) + 1.5 * pow(facing, 9.0);
+    if (!sky) scatter *= 0.20 + 0.38 * color.g;
+    if (water) {
+        float mirror = max(0.0, dot(source, ray * vec3(1,-1,1)));
+        // Keep the highlights where the pack already has ripples.
+        float shimmer = 0.62 + 3.4 * color.b + 0.17 * sin(77.0 * ray.y + 21.0 * ray.x);
+        scatter += (pow(mirror, 32.0) + 3.0 * pow(mirror, 180.0)) * shimmer;
+    }
+    return 1.0 - (1.0 - color) * exp(-glow * (scatter * blastLight.w));
 }
 
 bool disturbWater(vec3 hit) {
@@ -67,6 +89,7 @@ bool disturbWater(vec3 hit) {
     float glint = smoothstep(0.78, 1.0, cos(phase + 0.7)) * (0.58 + 0.2 * chop);
     color.rgb *= 1.0 + weight * (0.26 * slope + 0.17 * swell);
     color.rgb += weight * (0.16 * glint + 0.38 * foam) * vec3(0.81, 0.92, 1.0);
+    color.rgb = relight(color.rgb, normalize(hit), false, true);
     fragColor = color;
     return true;
 }
@@ -105,10 +128,9 @@ void main() {
     vec4 ray = inverseClip * vec4(texCoord * 2.0 - 1.0, depth, 1.0);
     if (ray.w <= 0.0) discard;
     vec3 pos = ray.xyz / ray.w;
-    if (!sky && pulse.z > 0.0) {
-        vec3 hit;
-        if (waterHit(pos, hit) && disturbWater(hit)) return;
-    }
+    vec3 hit = vec3(0.0);
+    bool water = !sky && waterHit(pos, hit);
+    if (water && pulse.z > 0.0 && disturbWater(hit)) return;
     vec3 direction = normalize(pos);
     float range = sky ? 1e8 : length(pos);
     vec2 shift = vec2(0);
@@ -129,7 +151,7 @@ void main() {
         bend += flex.x * weight * (crest - 0.48 * trough + 0.16 * echo);
         light += weight * (0.105 * crest - 0.13 * trough + 0.03 * echo);
     }
-    if (dot(shift, shift) < 1e-12 && abs(bend) < 0.00001) discard;
+    if (blastLight.w <= 0.0 && dot(shift, shift) < 1e-12 && abs(bend) < 0.00001) discard;
     vec4 sampleClip = clip * vec4(pos - vec3(0, bend, 0), 1);
     vec2 offset = clamp(sampleClip.xy / sampleClip.w * 0.5 + 0.5 - texCoord, vec2(-0.043), vec2(0.043));
     vec2 uv = clamp(texCoord + offset + shift, vec2(0.001), vec2(0.999));
@@ -139,5 +161,6 @@ void main() {
     vec4 scene = texture(WorldColor, uv);
     // Shallow highlights help the ridge read on low contrast textures.
     scene.rgb *= 1.0 + clamp(light, -0.22, 0.19);
+    scene.rgb = relight(scene.rgb, direction, sky, water);
     fragColor = scene;
 }

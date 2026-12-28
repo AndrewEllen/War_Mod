@@ -1,6 +1,8 @@
 package com.andye.warmod.warhead.client.render;
 
 import com.andye.warmod.WarMod;
+import com.andye.warmod.compat.iris.BlastShaderPack;
+import java.util.Optional;
 import java.lang.reflect.Method;
 import net.fabricmc.loader.api.FabricLoader;
 
@@ -18,14 +20,16 @@ public final class IrisShaderState {
     private static boolean warned;
     private static Object irisApi;
     private static Method shaderPackInUse;
-    private static Method packName;
+    private static Method currentPack;
 
     static boolean hasBlastMaterials() {
-        if (packName == null) return false;
+        if (currentPack == null) return false;
         try {
-            return "WarMod-Photon.zip".equals(packName.invoke(null));
+            return currentPack.invoke(null) instanceof Optional<?> pack
+                && pack.orElse(null) instanceof BlastShaderPack materials
+                && materials.warMod$hasBlastMaterials();
         } catch (ReflectiveOperationException | LinkageError ex) {
-            packName = null;
+            currentPack = null;
             return false;
         }
     }
@@ -52,7 +56,7 @@ public final class IrisShaderState {
             irisApi = irisApiClass.getMethod("getInstance").invoke(null);
             shaderPackInUse = irisApiClass.getMethod("isShaderPackInUse");
             try {
-                packName = Class.forName("net.irisshaders.iris.Iris").getMethod("getCurrentPackName");
+                currentPack = Class.forName("net.irisshaders.iris.Iris").getMethod("getCurrentPack");
             } catch (ReflectiveOperationException | LinkageError ignored) {
                 // The public Iris API alone suffices for ordinary shader packs.
             }

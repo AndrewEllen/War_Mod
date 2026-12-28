@@ -2,6 +2,7 @@ package com.andye.warmod.mixin.client;
 
 import com.andye.warmod.compat.DistantHorizonsCompat;
 import com.andye.warmod.warhead.client.render.GroundRippleRenderer;
+import com.andye.warmod.warhead.client.render.PortableBlastRenderer;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.renderer.GameRenderer;
 import org.spongepowered.asm.mixin.Mixin;
@@ -15,11 +16,14 @@ public abstract class GameRendererCleanupMixin {
     @Inject(method = "renderLevel", at = @At(value = "INVOKE",
         target = "Lcom/mojang/blaze3d/systems/CommandEncoder;clearDepthTexture(Lcom/mojang/blaze3d/textures/GpuTexture;D)V"))
     private void warmod$groundRipple(DeltaTracker delta, CallbackInfo ci) {
-        GroundRippleRenderer.render((GameRenderer)(Object)this);
+        GameRenderer renderer = (GameRenderer)(Object)this;
+        PortableBlastRenderer.render(renderer);
+        GroundRippleRenderer.render(renderer);
     }
 
     @Inject(method = "close", at = @At("RETURN"))
     private void warmod$closeCompatibilityRenderResources(final CallbackInfo ci) {
+        PortableBlastRenderer.close();
         GroundRippleRenderer.close();
         DistantHorizonsCompat.close();
     }

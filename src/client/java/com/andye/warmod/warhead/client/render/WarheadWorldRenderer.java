@@ -236,7 +236,8 @@ public final class WarheadWorldRenderer {
         }
         BlastSkyLight.apply(context.levelState(), lightSource, brightest);
         GroundRippleRenderer.setFront(waves, water,
-            water == null ? null : BlastWaterSurface.sample(level, cameraPosition, gameTime));
+            water == null && !GroundRippleRenderer.needsSceneLight()
+                ? null : BlastWaterSurface.sample(level, cameraPosition, gameTime));
         /* Authoritative CPU fields remain warm even while verified GPU layers
            are selected, so a backend failure or runtime switch can recover on
            the next extraction frame without requiring another detonation. */

@@ -41,6 +41,8 @@ dependencies {
 	// Distant Horizons API 7.0.0. Modrinth's Maven endpoint uses the published
 	// project/version IDs here; the API is compile-only because DH supplies it at runtime.
 	compileOnly "maven.modrinth:Xs0XTOVv:GgrzKRsK"
+	// Optional client-only bridge to Iris 1.11.2 for Minecraft 26.2.
+	clientCompileOnly("maven.modrinth:YL57xq9U:oaD6KQls") { transitive = false }
 	testImplementation "net.fabricmc:fabric-loader-junit:${project.loader_version}"
 }
 
