@@ -10,6 +10,31 @@ final class IcbmLaunchGroundSmokePolicyTest {
     private static final long SEED = 0x5EEDB10BL;
 
     @Test
+    void ventKeepsFeedingAsTheFirstPuffsRise() {
+        double low = Double.POSITIVE_INFINITY;
+        double high = 0;
+        for (int i = 0; i < IcbmLaunchGroundSmokePolicy.ICBM_LOBES; i += 6) {
+            var puff = IcbmLaunchGroundSmokePolicy.siloRoll(SEED, i, 26, 1);
+            if (puff.alpha() > 0.03) {
+                low = Math.min(low, puff.y());
+                high = Math.max(high, puff.y());
+            }
+            assertEquals(0, IcbmLaunchGroundSmokePolicy.siloRoll(SEED, i, 137, 1).alpha());
+        }
+        assertTrue(low < 1.6 && high > 5.0);
+    }
+
+    @Test
+    void siloRollExpandsAboveTheOpeningThenDisperses() {
+        var early = IcbmLaunchGroundSmokePolicy.siloRoll(SEED, 6, 10, 1);
+        var lifted = IcbmLaunchGroundSmokePolicy.siloRoll(SEED, 6, 48, 1);
+        assertEquals(lifted, IcbmLaunchGroundSmokePolicy.siloRoll(SEED, 6, 48, 1));
+        assertTrue(lifted.y() > early.y() && lifted.alpha() > 0);
+        assertTrue(Math.hypot(lifted.x(), lifted.z()) > Math.hypot(early.x(), early.z()));
+        assertEquals(0, IcbmLaunchGroundSmokePolicy.siloRoll(SEED, 6, 137, 1).alpha());
+    }
+
+    @Test
     void lobeIsDeterministicAndFiniteForItsEntireLifetime() {
         var first = IcbmLaunchGroundSmokePolicy.sample(SEED, 5, 64.0, 1.0F);
         var repeated = IcbmLaunchGroundSmokePolicy.sample(SEED, 5, 64.0, 1.0F);

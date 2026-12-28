@@ -12,8 +12,10 @@ final class WarheadTrajectoryTest {
         Vec3 separation = new Vec3(0.0, 544.0, 0.0);
         Vec3 target = new Vec3(128.0, 64.0, 0.0);
 
-        assertEquals(IcbmConstants.MAXIMUM_TERMINAL_TICKS,
+        assertEquals(192,
             WarheadTrajectory.terminalFlightTicks(separation, target));
+        assertEquals(IcbmConstants.MAXIMUM_TERMINAL_TICKS,
+            WarheadTrajectory.terminalFlightTicks(new Vec3(0, 1200, 0), target));
     }
 
     @Test

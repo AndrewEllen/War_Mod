@@ -44,7 +44,7 @@ public final class IcbmLaunchGroundSmokeManager {
         double[] groundHeights = cacheGroundHeights(level, anchor, seed, scale, count);
         double packetAge = Math.max(0.0, level.getGameTime() - launchGameTime);
         clouds.put(id, new LaunchCloud(id, anchor, seed, visualTime - packetAge, scale, count,
-            groundHeights));
+            groundHeights, level.getBlockState(BlockPos.containing(anchor)).getBlock() instanceof MissileSiloBlock));
     }
 
     public synchronized Snapshot snapshot(final ClientLevel level) {
@@ -143,7 +143,7 @@ public final class IcbmLaunchGroundSmokeManager {
     }
 
     public record LaunchCloud(UUID id, Vec3 position, long seed, double visualStartTime,
-        float scale, int lobeCount, double[] groundHeights) {
+        float scale, int lobeCount, double[] groundHeights, boolean silo) {
         public LaunchCloud {
             groundHeights = groundHeights == null ? new double[0] : groundHeights.clone();
         }

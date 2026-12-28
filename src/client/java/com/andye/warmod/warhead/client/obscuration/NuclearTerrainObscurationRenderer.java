@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead.client.obscuration;
 
+import com.andye.warmod.warhead.client.render.WarheadRenderPipelines;
 import com.andye.warmod.particle.gpu.GpuParticleEngine;
 import com.andye.warmod.particle.gpu.GpuParticleEngine.EffectClass;
 import com.andye.warmod.particle.gpu.GpuParticleEngine.EffectHandle;
@@ -26,6 +27,7 @@ import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.util.Mth;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
+import org.joml.Vector3f;
 import org.joml.Vector4f;
 
 /** Stable, mutation-driven terrain dust with GPU submission and CPU fallback. */
@@ -67,13 +69,24 @@ public final class NuclearTerrainObscurationRenderer {
             selected.addAll(selectCells(impact, camera.pos, viewProjection,
                 viewportWidth, viewportHeight, gameTime));
         }
+        // Over water only the moving spray crest belongs above the surface.
+        var cursor = new net.minecraft.core.BlockPos.MutableBlockPos();
+        selected.removeIf(item -> {
+            Vec3 pos = item.cell().groundPosition();
+            cursor.set(pos.x, pos.y - 0.5, pos.z);
+            var chunk = level.getChunkSource().getChunkNow(cursor.getX() >> 4, cursor.getZ() >> 4);
+            if (chunk == null || !chunk.getFluidState(cursor).isEmpty()) return true;
+            return item.distanceSquared() < item.cardRadius() * item.cardRadius();
+        });
         if (selected.isEmpty()) {
             frame = Frame.EMPTY;
             return;
         }
         if (GpuParticleEngine.shouldSubmitGpu(VisualLayer.TERRAIN_OBSCURATION))
             submitGpu(selected);
-        frame = new Frame(camera.pos, gameTime, List.copyOf(selected));
+        Vector3f right = new Vector3f(1, 0, 0);
+        if (camera.orientation != null) right.rotate(camera.orientation);
+        frame = new Frame(camera.pos, gameTime, List.copyOf(selected), new Vec3(right.x, right.y, right.z));
     }
 
     private static List<SelectedCell> selectCells(final ObscurationImpactView impact,
@@ -182,35 +195,16 @@ public final class NuclearTerrainObscurationRenderer {
         for (SelectedCell item : frame.cells()) {
             DustCell cell = item.cell();
             Vec3 center = cell.groundPosition().subtract(frame.camera());
-            Vec3 normal = safeNormal(cell.groundNormal());
-            Vec3 reference = Math.abs(normal.y) > 0.92
-                ? new Vec3(1.0, 0.0, 0.0) : new Vec3(0.0, 1.0, 0.0);
-            Vec3 tangent = safeNormal(reference.cross(normal));
-            Vec3 bitangent = safeNormal(normal.cross(tangent));
-            DustColour colour = dustColour(cell.seed());
-            addTerrainSheet(pose, buffer, center, tangent, bitangent, normal,
-                item.cardRadius(), item.cardRadius()
-                    * (0.72F + (float) unit(cell.seed(), 4) * 0.36F),
-                colour, item.opacity());
-            if (unit(cell.seed(), 5) > 0.72) {
-                addSideWisp(pose, buffer, center, tangent, item.cardRadius() * 0.58F,
-                    item.height(), colour, item.opacity() * 0.26F);
-            }
+            // Never tilt broad polygons across multiple shoreline blocks.
+            // A low camera-facing plume stays anchored as its upper edge rolls.
+            double drift = (frame.gameTime - cell.spawnGameTime()) * 0.024 + unit(cell.seed(), 9) * 6.28;
+            center = center.add((unit(cell.seed(), 10) - 0.5) * item.cardRadius(),
+                -0.33, (unit(cell.seed(), 13) - 0.5) * item.cardRadius());
+            float proximity = (float)Mth.clamp(Math.sqrt(item.distanceSquared()) / item.cardRadius() - 1, 0, 1);
+            float height = item.height() * (float)(0.63 + 0.08 * Math.sin(drift));
+            addSideWisp(pose, buffer, center, frame.right, item.cardRadius() * 0.83F,
+                height, dustColour(cell.seed()), item.opacity() * proximity * 0.72F);
         }
-    }
-
-    private static void addTerrainSheet(final PoseStack.Pose pose,
-        final VertexConsumer buffer, final Vec3 center, final Vec3 tangent,
-        final Vec3 bitangent, final Vec3 normal, final float halfWidth,
-        final float halfDepth, final DustColour colour, final float alpha) {
-        vertex(pose, buffer, center.add(tangent.scale(-halfWidth))
-            .add(bitangent.scale(-halfDepth)), 0.0F, 1.0F, colour, alpha, normal);
-        vertex(pose, buffer, center.add(tangent.scale(halfWidth))
-            .add(bitangent.scale(-halfDepth)), 1.0F, 1.0F, colour, alpha, normal);
-        vertex(pose, buffer, center.add(tangent.scale(halfWidth))
-            .add(bitangent.scale(halfDepth)), 1.0F, 0.0F, colour, alpha, normal);
-        vertex(pose, buffer, center.add(tangent.scale(-halfWidth))
-            .add(bitangent.scale(halfDepth)), 0.0F, 0.0F, colour, alpha, normal);
     }
 
     private static void addSideWisp(final PoseStack.Pose pose,
@@ -234,7 +228,7 @@ public final class NuclearTerrainObscurationRenderer {
         buffer.addVertex(pose, (float) position.x, (float) position.y, (float) position.z)
             .setColor(colour.red(), colour.green(), colour.blue(),
                 Mth.clamp(Math.round(alpha * 255.0F), 0, 255))
-            .setUv(u, v).setOverlay(0).setLight(0xB000B0)
+            .setUv(WarheadRenderPipelines.blastU(u, 3), v).setOverlay(0x000A0000).setLight(0xB000B0)
             .setNormal(pose, (float) normal.x, (float) normal.y, (float) normal.z);
     }
 
@@ -269,7 +263,7 @@ public final class NuclearTerrainObscurationRenderer {
     private record SelectedCell(ObscurationImpactView impact, DustCell cell,
         float opacity, float cardRadius, float height, double distanceSquared) { }
 
-    private record Frame(Vec3 camera, double gameTime, List<SelectedCell> cells) {
-        private static final Frame EMPTY = new Frame(Vec3.ZERO, 0.0, List.of());
+    private record Frame(Vec3 camera, double gameTime, List<SelectedCell> cells, Vec3 right) {
+        private static final Frame EMPTY = new Frame(Vec3.ZERO, 0.0, List.of(), Vec3.ZERO);
     }
 }

@@ -184,7 +184,9 @@ final class WarheadPlanCompiler {
                     int y = surfaceY - depth;
                     int layer = WarheadChunkSnapshot.SURFACE_LAYER + depth;
                     int flags = snapshot.surfaceFlags(column, layer);
-                    if ((flags & WarheadSnapshotFlags.AIR) != 0) continue;
+                    // The thermal pass owns clay walls. Treating their top as
+                    // exposed rock also discoloured the sheltered side.
+                    if ((flags & (WarheadSnapshotFlags.AIR | WarheadSnapshotFlags.TERRACOTTA)) != 0) continue;
                     int expected = snapshot.surfaceStateId(column, layer);
                     long hash = columnHash ^ BlockPos.asLong(worldX, y, worldZ)
                         ^ depth * 0x9E3779B97F4A7C15L;
@@ -251,6 +253,19 @@ final class WarheadPlanCompiler {
                     (flags & WarheadSnapshotFlags.SEMANTIC) != 0, !forceRemoval);
                 continue;
             }
+            if ((flags & WarheadSnapshotFlags.TERRACOTTA) != 0) {
+                double fraction = radial / Math.max(1, footprint.aftermathRadius());
+                long hash = impact.seed() ^ packed;
+                if (FlashIgnition.scorchCandidate(flags, fraction, hash)) {
+                    builders.clay.add(new PreparedChunkPlan.ScorchSite(new BlockPos(x, y, z), expected,
+                        fraction < 0.55 + 0.20 * NuclearPolicyHash.unit(hash ^ 0x434C4159L)));
+                }
+                continue;
+            }
+            if (impact.customFire() && FlashIgnition.candidate(flags, radial,
+                footprint.aftermathRadius(), impact.seed() ^ packed)) {
+                builders.flash.add(new BlockPos(x, y, z));
+            }
             int replacement = Integer.MIN_VALUE;
             boolean survival = false;
             if ((flags & WarheadSnapshotFlags.GLASS) != 0) {
@@ -298,6 +313,9 @@ final class WarheadPlanCompiler {
                     } else if ((flags & WarheadSnapshotFlags.PLANK) != 0) {
                         replacement = NuclearStructurePolicy.plank(impact, palette,
                             normalized, packed);
+                    } else if ((flags & WarheadSnapshotFlags.WOOD_DETAIL) != 0) {
+                        if (NuclearStructurePolicy.plank(impact, palette, normalized, packed)
+                            != NuclearStructurePolicy.NO_CHANGE) replacement = snapshot.paleTrim(expected);
                     } else if ((flags & WarheadSnapshotFlags.COBBLE) != 0) {
                         replacement = NuclearStructurePolicy.cobble(impact, palette,
                             normalized, packed);
@@ -435,15 +453,18 @@ final class WarheadPlanCompiler {
 
     static int radialActivationTick(final net.minecraft.world.phys.Vec3 center,
         final double maximumRadius, final ChunkPos chunk) {
+        return Mth.clamp(Mth.ceil(nearestDistance(center, chunk)
+            / Math.max(1.0, maximumRadius) * 15.0), 0, 15);
+    }
+
+    static double nearestDistance(final net.minecraft.world.phys.Vec3 center, final ChunkPos chunk) {
         double minimumX = chunk.getMinBlockX();
         double maximumX = chunk.getMaxBlockX() + 1.0;
         double minimumZ = chunk.getMinBlockZ();
         double maximumZ = chunk.getMaxBlockZ() + 1.0;
         double nearestX = Mth.clamp(center.x, minimumX, maximumX);
         double nearestZ = Mth.clamp(center.z, minimumZ, maximumZ);
-        double distance = Math.sqrt((nearestX - center.x) * (nearestX - center.x)
-            + (nearestZ - center.z) * (nearestZ - center.z));
-        return Mth.clamp(Mth.ceil(distance / Math.max(1.0, maximumRadius) * 15.0), 0, 15);
+        return Math.hypot(nearestX - center.x, nearestZ - center.z);
     }
 
     private static long phaseKey(final int sectionY, final PreparedMutationPhase phase) {
@@ -452,7 +473,7 @@ final class WarheadPlanCompiler {
 
     private static WarheadMutationCategory verticalCategory(final int flags) {
         if ((flags & (WarheadSnapshotFlags.GLASS | WarheadSnapshotFlags.PLANK
-            | WarheadSnapshotFlags.COBBLE)) != 0) {
+            | WarheadSnapshotFlags.WOOD_DETAIL | WarheadSnapshotFlags.COBBLE)) != 0) {
             return WarheadMutationCategory.STRUCTURE;
         }
         if ((flags & WarheadSnapshotFlags.LOG) != 0
@@ -467,6 +488,8 @@ final class WarheadPlanCompiler {
         private final Long2ObjectOpenHashMap<SectionBuilder> sections =
             new Long2ObjectOpenHashMap<>();
         private final Int2LongOpenHashMap biomeMasks = new Int2LongOpenHashMap();
+        private final ArrayList<BlockPos> flash = new ArrayList<>();
+        private final ArrayList<PreparedChunkPlan.ScorchSite> clay = new ArrayList<>();
         private final ArrayList<PreparedFireMutation> fire = new ArrayList<>();
         private final BitSet changedColumns = new BitSet(256);
 
@@ -530,10 +553,22 @@ final class WarheadPlanCompiler {
             biomes.sort(Comparator.comparingInt(PreparedBiomeSectionPlan::sectionY));
             int[] columns = changedColumns.stream().toArray();
             long mutations = blockSections.stream().mapToLong(PreparedSectionPlan::mutationCount).sum();
-            long bytes = mutations * 13L + columns.length * 4L + fire.size() * 40L
+            // A horizontal slice through a large base must not monopolise the flash.
+            if (flash.size() > FlashIgnition.PER_CHUNK) {
+                flash.sort(Comparator.comparingDouble(pos -> NuclearPolicyHash.unit(pos.asLong())));
+                flash.subList(FlashIgnition.PER_CHUNK, flash.size()).clear();
+            }
+            // Highest surviving timbers first. Ground-level supports are
+            // commonly masked by walls, eaves and terrain at ignition.
+            flash.sort(Comparator.comparingInt((BlockPos pos) -> pos.getY()).reversed());
+            if (clay.size() > FlashIgnition.PER_CHUNK) {
+                clay.sort(Comparator.comparingDouble(site -> NuclearPolicyHash.unit(site.position().asLong())));
+                clay.subList(FlashIgnition.PER_CHUNK, clay.size()).clear();
+            }
+            long bytes = clay.size() * 56L + flash.size() * 32L + mutations * 13L + columns.length * 4L + fire.size() * 40L
                 + biomes.size() * 16L;
             return new PreparedChunkPlan(chunk, sourceRevision, activationTick,
-                blockSections, biomes, List.copyOf(fire), columns, bytes);
+                blockSections, biomes, List.copyOf(fire), columns, bytes, flash, clay);
         }
     }
 

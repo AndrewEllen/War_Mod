@@ -40,6 +40,9 @@ final class WarheadSnapshotFlags {
     static final int SULFUR = 1 << 27;
     static final int SURVIVAL_SENSITIVE = 1 << 28;
 
+    static final int WOOD_DETAIL = 1 << 29;
+    static final int TERRACOTTA = 1 << 30;
+
     private WarheadSnapshotFlags() { }
 
     static int classify(final BlockState state, final boolean indestructible,
@@ -61,6 +64,10 @@ final class WarheadSnapshotFlags {
             flags |= NATURAL_SURFACE;
         }
         if (isCommonRock(state)) flags |= COMMON_ROCK;
+        if (state.is(BlockTags.TERRACOTTA) && !state.hasBlockEntity()
+            && "minecraft".equals(BuiltInRegistries.BLOCK.getKey(state.getBlock()).getNamespace())) {
+            flags |= TERRACOTTA;
+        }
         if (isSnowLike(state)) flags |= SNOW | FRAGILE;
         if (state.is(BlockTags.LEAVES)) flags |= LEAVES;
         if (state.is(BlockTags.LOGS)) {
@@ -72,6 +79,10 @@ final class WarheadSnapshotFlags {
             }
         }
         if (state.is(BlockTags.PLANKS)) flags |= PLANK;
+        // These can burn, but never replace a partial block with a solid plank.
+        if (state.is(BlockTags.WOODEN_STAIRS) || state.is(BlockTags.WOODEN_SLABS)
+            || state.is(BlockTags.WOODEN_FENCES) || state.is(BlockTags.WOODEN_DOORS)
+            || state.is(BlockTags.WOODEN_TRAPDOORS)) flags |= WOOD_DETAIL;
         if (state.getBlock().getDescriptionId().contains("glass")) flags |= GLASS;
         if (state.is(Blocks.COBBLESTONE) || state.is(Blocks.MOSSY_COBBLESTONE)) {
             flags |= COBBLE;
@@ -111,7 +122,7 @@ final class WarheadSnapshotFlags {
 
     static boolean relevantVertical(final int flags) {
         return (flags & (SNOW | LEAVES | LOG | PLANK | GLASS | COBBLE | FRAGILE
-            | SURVIVAL_SENSITIVE)) != 0;
+            | WOOD_DETAIL | TERRACOTTA | SURVIVAL_SENSITIVE)) != 0;
     }
 
     static boolean isRegularSand(final BlockState state) {

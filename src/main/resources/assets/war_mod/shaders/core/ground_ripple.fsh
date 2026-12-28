@@ -1,20 +1,143 @@
 #version 330
 
-#moj_import <minecraft:fog.glsl>
-#moj_import <minecraft:dynamictransforms.glsl>
-
-uniform sampler2D Sampler0;
-in float sphericalVertexDistance;
-in float cylindricalVertexDistance;
-in vec4 vertexColor;
-in vec4 lightMapColor;
-in vec2 rippleCoord;
+uniform sampler2D WorldColor;
+uniform sampler2D WorldDepth;
+uniform sampler2D SurfaceHeight;
+struct Wave {
+    vec4 front;
+    vec4 flex; // height, width, optical strength, reserved
+};
+layout(std140) uniform WaveInfo {
+    mat4 clip;
+    mat4 inverseClip;
+    Wave waves[4];
+    vec4 waterFront; // relative origin and signed radius
+    vec4 patchOrigin; // camera XZ in patch, camera Y, nearest plane relative Y
+    vec4 pulse; // signed pressure speed, reach, amplitude, settling duration
+};
+in vec2 texCoord;
 out vec4 fragColor;
 
+// A shader pack can store the water surface or the bottom in WorldDepth.
+// Intersect the ray with the nearest loaded fluid plane, then check the actual
+// block at the intersection. Reject land, foreground objects and dry columns.
+bool waterHit(vec3 pos, out vec3 hit) {
+    if (pos.y >= -0.001 || patchOrigin.w >= 0.0) return false;
+    hit = pos * (patchOrigin.w / pos.y);
+    vec2 cell = hit.xz + patchOrigin.xy;
+    if (any(lessThan(cell, vec2(0))) || any(greaterThanEqual(cell, vec2(textureSize(SurfaceHeight, 0))))) return false;
+    float h = texelFetch(SurfaceHeight, ivec2(cell), 0).r - patchOrigin.z;
+    if (abs(h - patchOrigin.w) > 0.18 || pos.y > h + 0.18) return false;
+    return true;
+}
+
+bool disturbWater(vec3 hit) {
+    vec3 delta = hit - waterFront.xyz;
+    float range = length(delta);
+    float elapsed = (waterFront.w - range) / pulse.x;
+    if (elapsed < 0.0 || elapsed >= pulse.w || range >= pulse.y) return false;
+    float weight = pulse.z * smoothstep(0.0, 1.0, elapsed)
+        * (1.0 - smoothstep(6.0, pulse.w, elapsed))
+        * (1.0 - smoothstep(28.0, 39.0, length(hit)))
+        * (1.0 - smoothstep(0.90, 1.0, range / pulse.y));
+    if (weight < 0.001) return false;
+
+    // The pressure arrives quickly. Shorter circular waves lag and interfere
+    // as the wake settles. All phases are anchored in world space.
+    float r = sign(pulse.x) * range;
+    vec2 p = delta.xz;
+    float chop = sin(dot(p, vec2(1.31, 1.72)) + elapsed * 0.17)
+               + sin(dot(p, vec2(-2.77, 0.91)) - elapsed * 0.25);
+    float phase = 2.72 * r - elapsed * 0.64 + 0.48 * chop;
+    float secondary = 5.21 * r - elapsed * 0.83 + 0.94 * chop;
+    float slope = sin(phase) + 0.45 * sin(secondary) + 0.26 * chop;
+    float swell = sin(1.05 * r - 0.32 * elapsed + 0.12 * chop);
+    vec2 shift = vec2(0.006 * chop + 0.004 * swell, 0.014 * slope + 0.008 * swell)
+               * weight / (1.0 + 0.075 * length(hit));
+    vec2 uv = clamp(texCoord + shift, vec2(0.001), vec2(0.999));
+    float d = texture(WorldDepth, uv).r;
+#ifndef ZERO_ONE_NDC
+    d = d * 2.0 - 1.0;
+#endif
+    vec4 ray = inverseClip * vec4(uv * 2.0 - 1.0, d, 1.0);
+    vec3 other;
+    if (ray.w <= 0.0 || !waterHit(ray.xyz / ray.w, other)) uv = texCoord;
+    vec4 color = texture(WorldColor, uv);
+    float foam = smoothstep(0.94, 1.68, slope) * (0.6 + 0.2 * chop);
+    float glint = smoothstep(0.78, 1.0, cos(phase + 0.7)) * (0.58 + 0.2 * chop);
+    color.rgb *= 1.0 + weight * (0.26 * slope + 0.17 * swell);
+    color.rgb += weight * (0.16 * glint + 0.38 * foam) * vec3(0.81, 0.92, 1.0);
+    fragColor = color;
+    return true;
+}
+
+// Evaluate a ray against the moving sphere in camera-relative world
+// coordinates. At grazing incidence the path through compressed air is
+// longest. Two opposing gradients bend the image around the leading edge.
+vec2 refractRim(vec3 ray, float distanceToScene, vec4 front, float strength) {
+    float along = dot(ray, front.xyz);
+    if (strength <= 0.0 || along <= 0.0) return vec2(0);
+    vec3 radial = ray * along - front.xyz;
+    float miss = length(radial);
+    float width = max(0.045 * front.w, 0.008 * along);
+    float t = (miss - front.w) / width;
+    if (t < -2.0 || t > 1.0) return vec2(0);
+    float contact = along - sqrt(max(0.0, front.w * front.w - miss * miss));
+    float behind = smoothstep(contact, contact + width, distanceToScene);
+    float crest = 1.0 - smoothstep(0.0, 1.0, abs(t));
+    float trough = 1.0 - smoothstep(0.0, 1.0, abs(t + 1.0));
+    vec4 clipRay = clip * vec4(ray, 0);
+    vec4 normal = clip * vec4(radial / max(0.01, miss), 0);
+    vec2 axis = normal.xy - clipRay.xy * (normal.w / clipRay.w);
+    float falloff = smoothstep(0.03, 0.28, front.w / along);
+    return axis / max(length(axis), 0.01) * vec2(clip[0][0] / clip[1][1], 1)
+         * (0.0048 * strength * behind * falloff * (crest - 0.58 * trough));
+}
+
 void main() {
-    vec4 noise = texture(Sampler0, rippleCoord);
-    vec4 color = vec4(vertexColor.rgb * (0.78 + noise.r * 0.30), vertexColor.a * (0.55 + noise.r * 0.45));
-    color *= lightMapColor * ColorModulator;
-    if (color.a < 0.008) discard;
-    fragColor = apply_fog(color, sphericalVertexDistance, cylindricalVertexDistance, FogEnvironmentalStart, FogEnvironmentalEnd, FogRenderDistanceStart, FogRenderDistanceEnd, FogColor);
+    float rawDepth = texture(WorldDepth, texCoord).r;
+    bool sky = rawDepth <= 0.000001;
+    // Reconstruct a finite direction even when the reverse-Z far plane is infinite.
+    float depth = sky ? 0.5 : rawDepth;
+#ifndef ZERO_ONE_NDC
+    depth = depth * 2.0 - 1.0;
+#endif
+    vec4 ray = inverseClip * vec4(texCoord * 2.0 - 1.0, depth, 1.0);
+    if (ray.w <= 0.0) discard;
+    vec3 pos = ray.xyz / ray.w;
+    if (!sky && pulse.z > 0.0) {
+        vec3 hit;
+        if (waterHit(pos, hit) && disturbWater(hit)) return;
+    }
+    vec3 direction = normalize(pos);
+    float range = sky ? 1e8 : length(pos);
+    vec2 shift = vec2(0);
+    float bend = 0.0, light = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        vec4 front = waves[i].front, flex = waves[i].flex;
+        if (front.w <= 0.0) break;
+        shift += refractRim(direction, range, front, flex.z);
+        if (sky || flex.x <= 0.0) continue;
+        vec3 relative = pos - front.xyz;
+        float lag = (front.w - length(relative)) / flex.y;
+        if (lag < -1.0 || lag > 3.1 || abs(relative.y) > 120.0) continue;
+        float crest = 1.0 - smoothstep(0.0, 0.95, abs(lag));
+        float trough = 1.0 - smoothstep(0.0, 0.97, abs(lag - 1.0));
+        float echo = 1.0 - smoothstep(0.0, 1.0, abs(lag - 2.05));
+        float ground = 1.0 - smoothstep(34.0, 120.0, abs(relative.y));
+        float weight = ground * smoothstep(2.0, 13.0, range);
+        bend += flex.x * weight * (crest - 0.48 * trough + 0.16 * echo);
+        light += weight * (0.105 * crest - 0.13 * trough + 0.03 * echo);
+    }
+    if (dot(shift, shift) < 1e-12 && abs(bend) < 0.00001) discard;
+    vec4 sampleClip = clip * vec4(pos - vec3(0, bend, 0), 1);
+    vec2 offset = clamp(sampleClip.xy / sampleClip.w * 0.5 + 0.5 - texCoord, vec2(-0.043), vec2(0.043));
+    vec2 uv = clamp(texCoord + offset + shift, vec2(0.001), vec2(0.999));
+    float depth2 = texture(WorldDepth, uv).r;
+    float edge = abs(depth2 - rawDepth) / max(max(rawDepth, depth2), 0.000001);
+    uv = mix(uv, texCoord, smoothstep(0.27, 0.85, edge));
+    vec4 scene = texture(WorldColor, uv);
+    // Shallow highlights help the ridge read on low contrast textures.
+    scene.rgb *= 1.0 + clamp(light, -0.22, 0.19);
+    fragColor = scene;
 }

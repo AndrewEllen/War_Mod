@@ -101,7 +101,7 @@ public final class ClientIcbmAudioManager {
 		final RetardedTrajectorySampler.Sample sample) {
 		state.selectedProfile = profile(sample.apparentDistance());
 		state.currentGain = engineGain(sample.apparentDistance(), state.selectedProfile);
-		state.ignitionSound = new IcbmEngineLoopSound(ignition(state.selectedProfile), false, 4, sample.position());
+		state.ignitionSound = new IcbmEngineLoopSound(ignition(state.selectedProfile), false, 1, sample.position());
 		state.sustainSound = new IcbmEngineLoopSound(sustain(state.selectedProfile), true, 1, sample.position());
 		state.ignitionSound.update(sample.position(), state.currentGain * 0.82F);
 		state.sustainSound.update(sample.position(), state.currentGain * 0.05F);

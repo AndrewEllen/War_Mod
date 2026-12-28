@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead.client.render;
 
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import com.andye.warmod.warhead.WarheadPayloadType;
 import com.andye.warmod.warhead.WarheadVisualMath;
 import com.andye.warmod.warhead.client.WarheadClientVisualProfile;
@@ -194,7 +195,7 @@ public final class ProceduralImpactParticleRenderer {
 		float oy = basis.rightY * x + basis.upY * y;
 		float oz = basis.rightZ * x + basis.upZ * y;
 		buffer.addVertex(pose, (float) center.x + ox, (float) center.y + oy, (float) center.z + oz)
-			.setColor(red, green, blue, alpha).setUv(u, v).setOverlay(0).setLight(light)
+			.setColor(red, green, blue, alpha).setUv(u, v).setOverlay(OverlayTexture.NO_OVERLAY).setLight(light)
 			.setNormal(pose, basis.normalX, basis.normalY, basis.normalZ);
 	}
 

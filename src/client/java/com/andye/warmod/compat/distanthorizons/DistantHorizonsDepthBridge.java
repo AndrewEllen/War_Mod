@@ -117,9 +117,11 @@ public final class DistantHorizonsDepthBridge {
             Matrix4f dhInverseMvp = toJoml(param.dhInverseMvmProjectionMatrix);
             Matrix4f reprojection = mcProjection.mul(mcModelView).mul(dhInverseMvp);
 
-            if (!resolveBlazeDepth(renderProxy, reprojection)) {
-                resolveRawOpenGlDepth(renderProxy, reprojection);
-            }
+            boolean blaze = supportsBlazeDepthWrappers()
+                && "BLAZE_3D".equals(String.valueOf(invoke(renderProxy, "getRenderingEngine")));
+            boolean resolved = blaze ? resolveBlazeDepth(renderProxy, reprojection)
+                : resolveRawOpenGlDepth(renderProxy, reprojection);
+            if (!resolved) return;
             warnedDepthUnavailable = false;
             if (!loggedFirstResolve) {
                 loggedFirstResolve = true;
@@ -143,22 +145,18 @@ public final class DistantHorizonsDepthBridge {
 
     private static boolean resolveBlazeDepth(final Object renderProxy,
         final Matrix4f reprojection) throws ReflectiveOperationException {
-        if (!supportsBlazeDepthWrappers()) return false;
-        Object renderingEngine = invoke(renderProxy, "getRenderingEngine");
-        if (!"BLAZE_3D".equals(String.valueOf(renderingEngine))) return false;
-
         DhApiResult<?> result = (DhApiResult<?>) invoke(renderProxy,
             "getDhDepthTextureBlazeWrapper");
         if (!result.success || result.payload == null) {
             warnDepthUnavailable(result.message);
-            return true;
+            return false;
         }
         Object viewObject = invoke(result.payload, "getTextureView");
         Object samplerObject = invoke(result.payload, "getTextureSampler");
         if (!(viewObject instanceof GpuTextureView depthView)
             || !(samplerObject instanceof GpuSampler depthSampler)) {
             warnDepthUnavailable("DH returned an uninitialized Blaze3D depth texture");
-            return true;
+            return false;
         }
         drawDepth(reprojection, depthView, depthSampler);
         return true;
@@ -169,13 +167,13 @@ public final class DistantHorizonsDepthBridge {
      * Its compatibility API exposes only getDhDepthTextureId(), so wrap that
      * texture in a non-owning Blaze3D facade and run the same reprojection pass.
      */
-    private static void resolveRawOpenGlDepth(final Object renderProxy,
+    private static boolean resolveRawOpenGlDepth(final Object renderProxy,
         final Matrix4f reprojection) throws ReflectiveOperationException {
         DhApiResult<?> result = (DhApiResult<?>) invoke(renderProxy, "getDhDepthTextureId");
         if (!result.success || !(result.payload instanceof Number textureNumber)
             || textureNumber.intValue() <= 0) {
             warnDepthUnavailable(result.message);
-            return;
+            return false;
         }
         int textureId = textureNumber.intValue();
         GpuTextureView depthView = rawDepthView(textureId);
@@ -186,6 +184,7 @@ public final class DistantHorizonsDepthBridge {
             WarMod.LOGGER.info(
                 "Distant Horizons API 7.0 raw OpenGL depth texture is being reprojected into Minecraft depth.");
         }
+        return true;
     }
 
     private static GpuTextureView rawDepthView(final int textureId)

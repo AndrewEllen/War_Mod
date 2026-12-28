@@ -50,7 +50,7 @@ public final class WarModCommand {
     private static int help(final CommandContext<CommandSourceStack> context) {
         context.getSource().sendSuccess(() -> Component.literal(
             "War Mod: /warmod icbm <yield> [cluster] <target> [launch], "
-                + "/warmod performance, /warmod render <status|backend|cpu-mode|quality>, "
+                + "/warmod performance, /warmod render <status|backend|cpu-mode|quality|lighting|preview>, "
                 + "/warmod debris, "
                 + "/warmod fire mode <custom|vanilla>"), false);
         return 1;
@@ -64,8 +64,15 @@ public final class WarModCommand {
                 Action.STATUS, 0.0F)))
             .then(backendCommand())
             .then(cpuModeCommand())
-            .then(qualityCommand());
-        if (SharedConstants.IS_RUNNING_IN_IDE) command.then(diagnoseCommand());
+            .then(qualityCommand())
+            .then(Commands.literal("lighting")
+                .then(Commands.literal("on").executes(context -> sendClientControl(context,
+                    Action.SET_FIRE_LIGHTING, 1)))
+                .then(Commands.literal("off").executes(context -> sendClientControl(context,
+                    Action.SET_FIRE_LIGHTING, 0))))
+            .then(previewCommand());
+        if (SharedConstants.IS_RUNNING_IN_IDE || Boolean.getBoolean("war_mod.backgroundReview"))
+            command.then(diagnoseCommand());
         return command;
     }
 
@@ -79,6 +86,32 @@ public final class WarModCommand {
                 Action.SET_BACKEND_CPU, 0.0F)));
     }
 
+    private static LiteralArgumentBuilder<CommandSourceStack> previewCommand() {
+        return Commands.literal("preview")
+            .then(Commands.literal("nuclear").executes(context -> sendClientControl(context,
+                Action.PREVIEW_NUCLEAR, 0)))
+            .then(Commands.literal("heavy_nuclear").executes(context -> sendClientControl(context,
+                Action.PREVIEW_NUCLEAR, com.andye.warmod.warhead.WarheadYield.HEAVY_NUCLEAR.visualScale())))
+            .then(Commands.literal("tactical_nuclear").executes(context -> sendClientControl(context,
+                Action.PREVIEW_NUCLEAR, com.andye.warmod.warhead.WarheadYield.TACTICAL_NUCLEAR.visualScale())))
+            .then(Commands.literal("conventional").executes(context -> sendClientControl(context,
+                Action.PREVIEW_CONVENTIONAL, 0)))
+            .then(Commands.literal("pause").executes(context -> sendClientControl(context,
+                Action.PREVIEW_SPEED, 0)))
+            .then(Commands.literal("play").executes(context -> sendClientControl(context,
+                Action.PREVIEW_SPEED, 1)))
+            .then(Commands.literal("clear").executes(context -> sendClientControl(context,
+                Action.PREVIEW_CLEAR, 0)))
+            .then(Commands.literal("speed")
+                .then(Commands.argument("scale", com.mojang.brigadier.arguments.FloatArgumentType.floatArg(0, 4))
+                    .executes(context -> sendClientControl(context, Action.PREVIEW_SPEED,
+                        com.mojang.brigadier.arguments.FloatArgumentType.getFloat(context, "scale")))))
+            .then(Commands.literal("age")
+                .then(Commands.argument("ticks", com.mojang.brigadier.arguments.FloatArgumentType.floatArg(0, 5800))
+                    .executes(context -> sendClientControl(context, Action.PREVIEW_AGE,
+                        com.mojang.brigadier.arguments.FloatArgumentType.getFloat(context, "ticks")))));
+    }
+
     private static LiteralArgumentBuilder<CommandSourceStack> cpuModeCommand() {
         return Commands.literal("cpu-mode")
             .then(Commands.literal("packed").executes(context -> sendClientControl(context,
@@ -89,6 +122,19 @@ public final class WarModCommand {
 
     private static LiteralArgumentBuilder<CommandSourceStack> diagnoseCommand() {
         return Commands.literal("diagnose")
+            .then(Commands.literal("fire")
+                .then(Commands.argument("pos", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos())
+                    .then(Commands.argument("intensity", com.mojang.brigadier.arguments.FloatArgumentType.floatArg(0.1F, 1))
+                        .then(Commands.argument("size", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1, 12))
+                            .executes(context -> {
+                                var position = net.minecraft.commands.arguments.coordinates.BlockPosArgument.getLoadedBlockPos(context, "pos");
+                                var config = new com.andye.warmod.item.component.FireDebugConfig(
+                                    com.mojang.brigadier.arguments.FloatArgumentType.getFloat(context, "intensity"),
+                                    com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(context, "size"));
+                                return com.andye.warmod.fire.FireSimulationManager.igniteSurfacePrioritized(
+                                    context.getSource().getLevel(), com.andye.warmod.fire.FireSurfaceAnchor.center(
+                                        position, net.minecraft.core.Direction.UP), config, 0x4649524554455354L);
+                            })))))
             .then(Commands.literal("gpu")
                 .then(Commands.literal("off").executes(context -> sendClientControl(context,
                     Action.SET_GPU_DIAGNOSTIC_OFF, 0.0F)))

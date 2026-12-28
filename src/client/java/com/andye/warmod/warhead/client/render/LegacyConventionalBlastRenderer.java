@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead.client.render;
 
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import com.andye.warmod.warhead.WarheadVisualMath;
 import com.andye.warmod.warhead.client.TerrainSurfaceCache;
 import com.andye.warmod.warhead.client.WarheadClientVisualProfile;
@@ -289,7 +290,7 @@ public final class LegacyConventionalBlastRenderer {
         float offsetZ = basis.right.z * rotatedX + basis.up.z * rotatedY;
         buffer.addVertex(pose, centerX + offsetX, centerY + offsetY, centerZ + offsetZ)
             .setColor(red, green, blue, Mth.clamp((int) (alpha * 255.0F), 0, 255))
-            .setUv(u, v).setOverlay(0).setLight(light)
+            .setUv(u, v).setOverlay(OverlayTexture.NO_OVERLAY).setLight(light)
             .setNormal(pose, basis.normal.x, basis.normal.y, basis.normal.z);
     }
 

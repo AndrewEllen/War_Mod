@@ -31,28 +31,17 @@ public final class PressureWaveSphereRenderer {
 			thicknessScale,
 			radiusScale
 		);
-		int longitudes = lod == WarheadMesh.Lod.NEAR ? 28 : lod == WarheadMesh.Lod.MEDIUM ? 18 : 12;
-		int latitudes = lod == WarheadMesh.Lod.NEAR ? 14 : lod == WarheadMesh.Lod.MEDIUM ? 9 : 6;
+		// A distant explosion can still fill the view when the shell arrives.
+		int longitudes = lod == WarheadMesh.Lod.NEAR ? 72 : 56;
+		int latitudes = longitudes / 2;
 		renderShell(pose, buffer, radius + thickness * 0.18F, longitudes, latitudes,
 			230, 244, 255, (float) alpha, 0.0F, 1.0F);
+		// The companion material has a continuous scattering profile of its own.
+		if (WarheadRenderPipelines.hasBlastMaterials()) return;
 		renderShell(pose, buffer, Math.max(0.0F, radius - thickness * 1.6F), longitudes, latitudes,
 			214, 234, 250, (float) (alpha * 0.56), 0.08F, 0.90F);
 		renderShell(pose, buffer, Math.max(0.0F, radius - thickness * 3.2F), longitudes, latitudes,
 			195, 220, 242, (float) (alpha * 0.28), 0.18F, 0.72F);
-	}
-
-	public static void renderReturn(final PoseStack.Pose pose, final VertexConsumer buffer,
-		final double physicalRadius, final double ageTicks, final float radiusScale, final WarheadMesh.Lod lod) {
-		double alpha = WarheadVisualMath.nuclearReturnWaveAlpha(ageTicks, radiusScale);
-		if (alpha <= 0.0 || !Double.isFinite(physicalRadius) || physicalRadius <= 0.0) return;
-		float radius = (float) physicalRadius;
-		float thickness = (float) (1.6 + 3.8 * Math.sqrt(Math.max(0.25F, radiusScale)));
-		int longitudes = lod == WarheadMesh.Lod.NEAR ? 24 : lod == WarheadMesh.Lod.MEDIUM ? 16 : 10;
-		int latitudes = lod == WarheadMesh.Lod.NEAR ? 12 : lod == WarheadMesh.Lod.MEDIUM ? 8 : 5;
-		renderShell(pose, buffer, radius + thickness * 0.20F, longitudes, latitudes,
-			210, 228, 242, (float) alpha, 0.04F, 0.90F);
-		renderShell(pose, buffer, Math.max(0.0F, radius - thickness * 1.7F), longitudes, latitudes,
-			184, 208, 230, (float) (alpha * 0.46), 0.16F, 0.70F);
 	}
 
 	private static void renderShell(final PoseStack.Pose pose, final VertexConsumer buffer,
@@ -69,12 +58,12 @@ public final class PressureWaveSphereRenderer {
 				float phi1 = Mth.TWO_PI * (longitude + 1) / longitudes;
 				vertex(pose, buffer, radius, theta0, phi0, red, green, blue, alphaByte,
 					(float) longitude / longitudes, vOffset + vScale * latitude / latitudes);
-				vertex(pose, buffer, radius, theta1, phi0, red, green, blue, alphaByte,
-					(float) longitude / longitudes, vOffset + vScale * (latitude + 1) / latitudes);
-				vertex(pose, buffer, radius, theta1, phi1, red, green, blue, alphaByte,
-					(float) (longitude + 1) / longitudes, vOffset + vScale * (latitude + 1) / latitudes);
 				vertex(pose, buffer, radius, theta0, phi1, red, green, blue, alphaByte,
 					(float) (longitude + 1) / longitudes, vOffset + vScale * latitude / latitudes);
+				vertex(pose, buffer, radius, theta1, phi1, red, green, blue, alphaByte,
+					(float) (longitude + 1) / longitudes, vOffset + vScale * (latitude + 1) / latitudes);
+				vertex(pose, buffer, radius, theta1, phi0, red, green, blue, alphaByte,
+					(float) longitude / longitudes, vOffset + vScale * (latitude + 1) / latitudes);
 			}
 		}
 	}
@@ -86,10 +75,15 @@ public final class PressureWaveSphereRenderer {
 		float nx = sinTheta * Mth.cos(phi);
 		float ny = Mth.cos(theta);
 		float nz = sinTheta * Mth.sin(phi);
+		// Iris can replace vertex normals with flat face normals. Preserve
+		// the radial vector in the unused tint channels of the tagged shell.
+		boolean radial = WarheadRenderPipelines.hasBlastMaterials();
 		buffer.addVertex(pose, radius * nx, radius * ny, radius * nz)
-			.setColor(red, green, blue, alpha)
-			.setUv(u, v)
-			.setOverlay(0)
+			.setColor(radial ? Math.round(127.5F * (nx + 1)) : red,
+				radial ? Math.round(127.5F * (ny + 1)) : green,
+				radial ? Math.round(127.5F * (nz + 1)) : blue, alpha)
+			.setUv(WarheadRenderPipelines.blastU(u, 5), v)
+			.setOverlay(0x000A0000)
 			.setLight(0xF000F0)
 			.setNormal(pose, nx, ny, nz);
 	}

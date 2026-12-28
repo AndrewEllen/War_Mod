@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead.client.render;
 
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import com.andye.warmod.warhead.WarheadPayloadType;
 import com.andye.warmod.warhead.WarheadVisualMath;
 import com.andye.warmod.warhead.client.WarheadClientVisualProfile;
@@ -229,7 +230,7 @@ public final class BlastCloudRenderer {
         Vector3f normal = new Vector3f(0.0F, 0.0F, 1.0F).rotate(camera);
         buffer.addVertex(pose, (float) center.x + offset.x,
                 (float) center.y + offset.y, (float) center.z + offset.z)
-            .setColor(red, green, blue, alpha).setUv(u, v).setOverlay(0)
+            .setColor(red, green, blue, alpha).setUv(u, v).setOverlay(OverlayTexture.NO_OVERLAY)
             .setLight(0xA000A0).setNormal(pose, normal.x, normal.y, normal.z);
     }
 

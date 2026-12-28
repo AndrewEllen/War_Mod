@@ -45,8 +45,25 @@ public final class ModSoundEvents {
 
 	private static boolean registered;
 	private ModSoundEvents() { }
+	public static final Identifier BLAST_DEEP_CLEAR_ID = id("blast_deep_clear");
+	public static final Identifier BLAST_DEEP_DARK_ID = id("blast_deep_dark");
+	public static final Identifier BLAST_ROLL_CLEAR_ID = id("blast_roll_clear");
+	public static final Identifier BLAST_ROLL_DARK_ID = id("blast_roll_dark");
+	public static final Identifier BLAST_RETURN_CLEAR_ID = id("blast_return_clear");
+	public static final Identifier BLAST_RETURN_DARK_ID = id("blast_return_dark");
+	public static final SoundEvent STAGE_RELEASE = sound("stage_release");
+	public static final SoundEvent PRESSURE_RUMBLE = sound("pressure_rumble");
+
 	public static void register() {
 		if(registered)return;
+		register(BLAST_DEEP_CLEAR_ID, fixedRange(BLAST_DEEP_CLEAR_ID));
+		register(BLAST_DEEP_DARK_ID, fixedRange(BLAST_DEEP_DARK_ID));
+		register(BLAST_ROLL_CLEAR_ID, fixedRange(BLAST_ROLL_CLEAR_ID));
+		register(BLAST_ROLL_DARK_ID, fixedRange(BLAST_ROLL_DARK_ID));
+		register(BLAST_RETURN_CLEAR_ID, fixedRange(BLAST_RETURN_CLEAR_ID));
+		register(BLAST_RETURN_DARK_ID, fixedRange(BLAST_RETURN_DARK_ID));
+		registerNamed("stage_release", STAGE_RELEASE);
+		registerNamed("pressure_rumble", PRESSURE_RUMBLE);
 		register(PROTOTYPE_EXPLOSION_NEAR_ID,PROTOTYPE_EXPLOSION_NEAR);register(PROTOTYPE_EXPLOSION_MEDIUM_ID,PROTOTYPE_EXPLOSION_MEDIUM);register(PROTOTYPE_EXPLOSION_FAR_ID,PROTOTYPE_EXPLOSION_FAR);register(PROTOTYPE_EXPLOSION_EXTREME_ID,PROTOTYPE_EXPLOSION_EXTREME);register(SILENT_ID,SILENT);register(PHALANX_FIRE_ID,PHALANX_FIRE);
 		register(MISSILE_ENGINE_NEAR_ID,MISSILE_ENGINE_NEAR);register(MISSILE_ENGINE_MEDIUM_ID,MISSILE_ENGINE_MEDIUM);register(MISSILE_ENGINE_FAR_ID,MISSILE_ENGINE_FAR);register(MISSILE_ENGINE_EXTREME_ID,MISSILE_ENGINE_EXTREME);
 		register(TERMINAL_RUSH_NEAR_ID,TERMINAL_RUSH_NEAR);register(TERMINAL_RUSH_MEDIUM_ID,TERMINAL_RUSH_MEDIUM);register(TERMINAL_RUSH_FAR_ID,TERMINAL_RUSH_FAR);register(TERMINAL_RUSH_EXTREME_ID,TERMINAL_RUSH_EXTREME);

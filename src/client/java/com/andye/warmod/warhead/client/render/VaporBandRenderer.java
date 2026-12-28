@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead.client.render;
 
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import com.andye.warmod.warhead.WarheadVisualMath;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -24,10 +25,11 @@ public final class VaporBandRenderer {
 		int bandCount = lod == WarheadMesh.Lod.NEAR ? 4 : lod == WarheadMesh.Lod.MEDIUM ? 3 : 2;
 		for (int band = 0; band < bandCount; band++) {
 			double phase = WarheadVisualMath.vaporBandPhase(elapsedTicks*(1.0+.18*compression), band, bandCount, visualSeed);
-			float distance = (float) (2.0 + phase * Mth.lerp((float)compression,16.0F,13.0F));
-			float radius = (float) ((0.4 + phase * 4.0)*Mth.lerp((float)compression,1.0F,1.30F));
+			float distance = (float) (2.0 + phase * Mth.lerp((float)compression, 28.0F, 39.0F));
+			float radius = (float) ((0.4 + phase * 4.0)*Mth.lerp((float)compression, 1.0F, 0.94F));
 			float alpha = (float) (activation * fade * Math.sin(phase * Math.PI) * Mth.lerp((float)compression,.18F,.27F));
-			renderBand(pose, buffer, distance, radius, alpha, (float) (phase * 2.0));
+			renderBand(pose, buffer, distance, radius, alpha,
+				WarheadRenderPipelines.hasBlastMaterials() ? 0.0F : (float) (phase * 2.0));
 		}
 	}
 
@@ -71,8 +73,8 @@ public final class VaporBandRenderer {
 		float normalLength = Mth.sqrt(normalX * normalX + normalZ * normalZ);
 		buffer.addVertex(pose, x, y, z)
 			.setColor(230, 242, 250, alpha)
-			.setUv(u, v)
-			.setOverlay(0)
+			.setUv(WarheadRenderPipelines.hasBlastMaterials() ? WarheadRenderPipelines.blastU(u * 2, 10) : u, v)
+			.setOverlay(OverlayTexture.NO_OVERLAY)
 			.setLight(0xF000F0)
 			.setNormal(pose, normalX / normalLength, 0.12F, normalZ / normalLength);
 	}

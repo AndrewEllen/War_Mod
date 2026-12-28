@@ -285,11 +285,10 @@ public final class WarheadPreImpactPreparationManager {
                     entity.payloadType()
                 );
                 seed = entity.visualSeed();
-                effectiveCenter = WarheadExplosionWorkManager.resolveDetonationCenter(level, intendedTarget, yield);
-                scheduleKnownNuclearTerrain(
-                    level, warheadId, effectiveCenter, yield, seed,
-                    Math.max(1, (int) (expiresAt - level.getGameTime()))
-                );
+                // The terminal owns its preparation and already knows the root
+                // track, custom-fire setting and predicted contact. A second
+                // request here used to retarget it back to the buried target.
+                effectiveCenter = entity.preparedContact(level, yield);
                 sampler = WarheadDebrisSourceSampler.begin(effectiveCenter, yield, seed, levelWork.terrainCache);
             }
             return sampler.advance(level, budget);

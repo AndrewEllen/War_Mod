@@ -14,7 +14,7 @@ final class IcbmLaunchGroundSmokeManagerTest {
         var cloud = new IcbmLaunchGroundSmokeManager.LaunchCloud(UUID.randomUUID(),
             new Vec3(12.5, 64.0, -8.5), 7L, 100.0, 1.0F,
             IcbmLaunchGroundSmokePolicy.ICBM_LOBES,
-            new double[IcbmLaunchGroundSmokePolicy.ICBM_LOBES]);
+            new double[IcbmLaunchGroundSmokePolicy.ICBM_LOBES], false);
 
         assertTrue(cloud.elapsed(420.5) > 320.0);
         assertFalse(cloud.expired(420.0),

@@ -79,7 +79,7 @@ public abstract class IrisParticleSubmitMixin {
 
         try {
             TextureAtlas atlas = Minecraft.getInstance().getAtlasManager()
-                .getAtlasOrThrow(TextureAtlas.LOCATION_PARTICLES);
+                .getAtlasOrThrow(net.minecraft.data.AtlasIds.PARTICLES);
             return atlas.getSprite(spriteId);
         } catch (RuntimeException exception) {
             if (!warnedAtlasLookup) {

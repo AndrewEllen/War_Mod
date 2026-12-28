@@ -78,7 +78,6 @@ public final class WarheadPreparationCoordinator {
                 request.expectedImpactTick());
             existing.expiresAt = expiry(level, existing.expectedImpactTick);
             WarheadPreparationLeaseManager.extend(level, existing.id, existing.expiresAt);
-            recordRequest(level, existing);
             return existing.handle;
         }
 
@@ -90,10 +89,18 @@ public final class WarheadPreparationCoordinator {
         }
         if (existing != null) {
             detachImpactMappings(levelState, existing);
-            existing.retarget(request);
+            boolean reused = existing.transferReadyTerminal(level, request);
+            if (!reused) existing.retarget(request);
             attachImpactMappings(levelState, existing);
-            acquireLease(level, existing);
+            if (reused) WarheadPreparationLeaseManager.extend(level, existing.id, existing.expiresAt);
+            else acquireLease(level, existing);
             recordRequest(level, existing);
+            if (reused) {
+                PreparedImpactSpec terminal = request.impacts().getFirst();
+                recordProgress(level, existing);
+                WarheadLifecycleDiagnostics.planReady(level, existing.id, terminal.impactId(),
+                    existing.compiles.get(terminal.impactId()).statistics, 0);
+            }
             return existing.handle;
         }
 
@@ -219,6 +226,29 @@ public final class WarheadPreparationCoordinator {
         return new ConsumedPreparedImpact(preparation.id, plan);
     }
 
+    /** Obtain nearby thermal surfaces from the immutable work already done in flight.
+     * Do not seal, force-load, or wait for the terrain compiler here. */
+    static synchronized void collectNearbyFlash(ServerLevel level, UUID impactId,
+        Vec3 center, WarheadYield yield, long seed, boolean customFire, FlashIgnition flash) {
+        LevelState state = LEVELS.get(level);
+        Preparation owner = state == null ? null : state.byImpact.get(impactId);
+        if (owner == null) return;
+        PreparedImpactSpec spec = owner.spec(impactId);
+        ImpactCompile compile = owner.compiles.get(impactId);
+        if (spec == null || compile == null || compile.sealed
+            || !compatible(spec, center, yield, seed, customFire)) return;
+        for (int ring = 0; ring <= 2; ring++) {
+            for (var viewer : level.players()) {
+                if (viewer.distanceToSqr(center) > 1024 * 1024) continue;
+                var pos = viewer.chunkPosition();
+                for (int x = -ring; x <= ring; x++) for (int z = -ring; z <= ring; z++) {
+                    if (Math.max(Math.abs(x), Math.abs(z)) != ring) continue;
+                    flash.enqueue(compile.chunks.get(ChunkPos.pack(pos.x() + x, pos.z() + z)));
+                }
+            }
+        }
+    }
+
     /**
      * Seals the physical impact without waiting for terrain preparation. Any chunks
      * already compiled are handed to the committer immediately; remaining chunks
@@ -246,8 +276,14 @@ public final class WarheadPreparationCoordinator {
             preparation.consumedImpacts.add(impactId);
             preparation.activeCommits++;
         }
-        preparation.readyPlans.remove(impactId);
+        PreparedImpactPlan complete = preparation.readyPlans.remove(impactId);
         preparation.state = PreparationState.IMPACT_SEALED;
+        if (complete != null) {
+            compile.deliveredChunks.addAll(compile.chunks.keySet());
+            WarheadLifecycleDiagnostics.impactSealed(level, impactId, compile.chunks.size(),
+                0, requirement.footprint().requiredChunkCount());
+            return new ConsumedPreparedImpact(preparation.id, complete);
+        }
         Long2ObjectOpenHashMap<PreparedChunkPlan> available =
             new Long2ObjectOpenHashMap<>();
         for (PreparedChunkPlan chunk : compile.chunks.values()) {
@@ -269,7 +305,8 @@ public final class WarheadPreparationCoordinator {
             : state.preparations.get(preparationId);
         ImpactCompile compile = preparation == null ? null
             : preparation.compiles.get(impactId);
-        if (compile == null || !compile.sealed) return List.of();
+        if (compile == null || !compile.sealed
+            || compile.deliveredChunks.size() == compile.chunks.size()) return List.of();
         ArrayList<PreparedChunkPlan> drained = new ArrayList<>();
         for (PreparedChunkPlan chunk : compile.chunks.values()) {
             if (compile.deliveredChunks.add(chunk.chunk().pack())) drained.add(chunk);
@@ -403,7 +440,7 @@ public final class WarheadPreparationCoordinator {
         long now = level.getGameTime();
         List<Preparation> scheduled = orderedPreparations(levelState);
         drainCompiled(level, levelState, scheduled);
-        evictCache(level, levelState, now);
+        if ((now & 31L) == 0) evictCache(level, levelState, now);
         int snapshotsRemaining = MAX_SNAPSHOTS_PER_LEVEL_TICK;
         long deadline = System.nanoTime() + SNAPSHOT_BUDGET_NANOS;
         for (Preparation preparation : scheduled) {
@@ -414,12 +451,14 @@ public final class WarheadPreparationCoordinator {
                 preparation.expiresAt = Math.max(preparation.expiresAt, now + MINIMUM_LIFETIME_TICKS);
                 WarheadPreparationLeaseManager.extend(level, preparation.id, preparation.expiresAt);
             }
-            recordProgress(level, preparation);
+            // This is telemetry, not a readiness gate. Do not walk the whole
+            // read halo and all snapshot payloads on every flight tick.
+            if (!preparation.published && now % 10L == 0) recordProgress(level, preparation);
             if (preparation.activeCommits == 0 && now >= preparation.expiresAt) {
                 cancelPreparation(level, levelState, preparation, CancellationReason.TIMEOUT);
                 continue;
             }
-            if (preparation.state == PreparationState.READY) continue;
+            if (preparation.published) continue;
             if (snapshotsRemaining <= 0 || System.nanoTime() >= deadline) continue;
             if (preparation.activeCommits == 0) {
                 preparation.state = preparation.snapshots.isEmpty()
@@ -481,8 +520,8 @@ public final class WarheadPreparationCoordinator {
                 WarModPerformanceDiagnostics.add(
                     WarModPerformanceDiagnostics.Gauge.WARHEAD_SNAPSHOT_BLOCK_IDS_COPIED,
                     snapshot.copiedBlockStateIdCount());
-                captured++;
             }
+            captured++;
             preparation.snapshots.put(packed, snapshot);
             scheduleCompiles(preparation, snapshot);
         }
@@ -544,10 +583,10 @@ public final class WarheadPreparationCoordinator {
                     PreparedChunkPlan plan = WarheadPlanCompiler.compile(requirement.impact(),
                         requirement.footprint(), snapshot, preparation.palette);
                     preparation.results.add(new CompileResult(generation,
-                        requirement.impact().impactId(), snapshot.chunk().pack(), plan, null));
+                        requirement.impact().impactId(), snapshot.chunk().pack(), plan, WarheadPlanCompiler.statistics(plan), null));
                 } catch (Throwable failure) {
                     preparation.results.add(new CompileResult(generation,
-                        requirement.impact().impactId(), snapshot.chunk().pack(), null, failure));
+                        requirement.impact().impactId(), snapshot.chunk().pack(), null, null, failure));
                 } finally {
                     WarModPerformanceDiagnostics.record(
                         WarModPerformanceDiagnostics.Subsystem.WARHEAD_WORKER_COMPILE,
@@ -586,8 +625,7 @@ public final class WarheadPreparationCoordinator {
                 }
                 compile.chunks.put(result.packedChunk, result.plan);
                 WarheadLifecycleDiagnostics.chunkPrepared(level, result.impactId);
-                compile.statistics = compile.statistics.add(
-                    WarheadPlanCompiler.statistics(result.plan));
+                compile.statistics = compile.statistics.add(result.statistics);
             }
             publishIfComplete(level, state, preparation);
         }
@@ -616,7 +654,7 @@ public final class WarheadPreparationCoordinator {
 
     private static void publishIfComplete(final ServerLevel level,
         final LevelState state, final Preparation preparation) {
-        if (preparation.cancelled) return;
+        if (preparation.cancelled || preparation.published) return;
         boolean allComplete = true;
         for (WarheadSnapshotRequirement requirement : preparation.requirements) {
             ImpactCompile compile = preparation.compiles.get(requirement.impact().impactId());
@@ -637,6 +675,8 @@ public final class WarheadPreparationCoordinator {
                 compile.statistics));
         }
         if (!allComplete) return;
+        preparation.published = true;
+        recordProgress(level, preparation);
         for (long packed : preparation.snapshotOrder) {
             WarheadChunkSnapshot snapshot = preparation.snapshots.get(packed);
             if (snapshot != null) {
@@ -879,6 +919,7 @@ public final class WarheadPreparationCoordinator {
         private int inFlight;
         private int activeCommits;
         private boolean cancelled;
+        private boolean published;
 
         private Preparation(final ServerLevel level, final WarheadPreparationRequest request,
             final WarheadStateMetadata metadata) {
@@ -889,7 +930,38 @@ public final class WarheadPreparationCoordinator {
             retarget(request);
         }
 
+        /** Chunk plans contain terrain and source revisions, never a missile UUID.
+         * Transfer only an exact, fully published single-payload plan. The normal
+         * revision checks at application still protect later player/world edits. */
+        private boolean transferReadyTerminal(final ServerLevel level,
+            final WarheadPreparationRequest revised) {
+            if (!published || activeCommits != 0 || requirements.size() != 1
+                || request.deliveryMode() != WarheadDeliveryMode.SINGLE
+                || revised.deliveryMode() != WarheadDeliveryMode.SINGLE
+                || revised.impacts().size() != 1
+                || !request.radarRootTrackId().equals(revised.radarRootTrackId())) return false;
+            WarheadSnapshotRequirement previous = requirements.getFirst();
+            PreparedImpactSpec old = previous.impact();
+            PreparedImpactSpec next = revised.impacts().getFirst();
+            if (!old.target().equals(next.target()) || old.payload() != next.payload()
+                || !compatible(old, next.target(), next.yield(), next.seed(), next.customFire())
+                || !readyPlans.containsKey(old.impactId())) return false;
+
+            ImpactCompile compiled = compiles.remove(old.impactId());
+            compiles.put(next.impactId(), compiled);
+            readyPlans.remove(old.impactId());
+            readyPlans.put(next.impactId(), new PreparedImpactPlan(next.impactId(),
+                next.target(), previous.footprint(), compiled.chunks, FINAL_ACTIVATION_TICK,
+                compiled.statistics));
+            requirements = List.of(new WarheadSnapshotRequirement(next, previous.footprint()));
+            request = revised;
+            expectedImpactTick = revised.expectedImpactTick();
+            expiresAt = expiry(level, expectedImpactTick);
+            return true;
+        }
+
         private void retarget(final WarheadPreparationRequest revised) {
+            published = false;
             generation++;
             request = revised;
             expectedImpactTick = revised.expectedImpactTick();
@@ -1074,5 +1146,5 @@ public final class WarheadPreparationCoordinator {
 
     private record CachedSnapshot(WarheadChunkSnapshot snapshot, long expiresAt) { }
     private record CompileResult(long generation, UUID impactId, long packedChunk,
-        PreparedChunkPlan plan, Throwable failure) { }
+        PreparedChunkPlan plan, PlanStatistics statistics, Throwable failure) { }
 }

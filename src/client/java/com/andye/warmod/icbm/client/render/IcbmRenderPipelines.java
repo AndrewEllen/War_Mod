@@ -2,6 +2,7 @@ package com.andye.warmod.icbm.client.render;
 
 import com.andye.warmod.WarMod;
 import com.andye.warmod.warhead.client.render.IrisShaderState;
+import com.andye.warmod.warhead.client.render.WarheadRenderPipelines;
 import com.mojang.blaze3d.pipeline.BlendFunction;
 import com.mojang.blaze3d.pipeline.ColorTargetState;
 import com.mojang.blaze3d.pipeline.DepthStencilState;
@@ -18,7 +19,7 @@ public final class IcbmRenderPipelines {
 	private static final Identifier ALBEDO = texture("icbm_albedo.png");
 	private static final Identifier EXHAUST_CORE_TEXTURE = texture("icbm_exhaust_core.png");
 	private static final Identifier EXHAUST_FRINGE_TEXTURE = texture("icbm_exhaust_fringe.png");
-	private static final Identifier SMOKE_TEXTURE = texture("icbm_smoke.png");
+	private static final Identifier SMOKE_TEXTURE = texture("smoke_lobe.png");
 	public static final RenderPipeline LAUNCH_SMOKE_PARTICLE = RenderPipelines.register(
 		RenderPipeline.builder(RenderPipelines.PARTICLE_SNIPPET)
 			.withLocation("pipeline/war_mod_launch_smoke_particle")
@@ -31,6 +32,7 @@ public final class IcbmRenderPipelines {
 	private static final RenderPipeline NORMAL_SMOKE_PIPELINE = RenderPipelines.register(
 		RenderPipeline.builder(RenderPipelines.ENTITY_SNIPPET)
 			.withLocation("pipeline/war_mod_icbm_smoke")
+			.withFragmentShader(Identifier.fromNamespaceAndPath(WarMod.MOD_ID, "core/billowing_particle"))
 			.withShaderDefine("ALPHA_CUTOUT", 0.02F)
 			.withShaderDefine("NO_OVERLAY")
 			.withShaderDefine("NO_CARDINAL_LIGHTING")
@@ -40,10 +42,14 @@ public final class IcbmRenderPipelines {
 
 	private static final RenderType NORMAL_SMOKE = RenderType.create("war_mod_icbm_smoke",
 		RenderSetup.builder(NORMAL_SMOKE_PIPELINE)
-			.withTexture("Sampler0", SMOKE_TEXTURE).useLightmap().sortOnUpload().createRenderSetup());
+			.withTexture("Sampler0", SMOKE_TEXTURE,
+				() -> com.mojang.blaze3d.systems.RenderSystem.getSamplerCache().getClampToEdge(
+					com.mojang.blaze3d.textures.FilterMode.LINEAR))
+			.useLightmap().sortOnUpload().createRenderSetup());
 	private static final RenderType IRIS_SMOKE = RenderType.create("war_mod_icbm_smoke_iris",
 		RenderSetup.builder(RenderPipelines.ENTITY_TRANSLUCENT)
-			.withTexture("Sampler0", SMOKE_TEXTURE).useLightmap().useOverlay().sortOnUpload().createRenderSetup());
+			.withTexture("Sampler0", Identifier.fromNamespaceAndPath("minecraft", "textures/particle/big_smoke_2.png"))
+			.useLightmap().useOverlay().sortOnUpload().createRenderSetup());
 
 	public static final RenderType MISSILE = RenderType.create("war_mod_icbm",
 		RenderSetup.builder(RenderPipelines.ENTITY_CUTOUT)
@@ -63,7 +69,7 @@ public final class IcbmRenderPipelines {
 			.withColorTargetState(new ColorTargetState(BlendFunction.ADDITIVE))
 			.withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false))
 			.withCull(false).build());
-	public static final RenderType EXHAUST_CORE = RenderType.create("war_mod_icbm_exhaust_core",
+	private static final RenderType NORMAL_EXHAUST_CORE = RenderType.create("war_mod_icbm_exhaust_core",
 		RenderSetup.builder(EXHAUST_GLOW_PIPELINE)
 			.withTexture("Sampler0", EXHAUST_CORE_TEXTURE).createRenderSetup());
 	public static final RenderType EXHAUST_FRINGE = RenderType.create("war_mod_icbm_exhaust_fringe",
@@ -72,10 +78,15 @@ public final class IcbmRenderPipelines {
 	public static RenderType SMOKE = NORMAL_SMOKE;
 
 	/** Smaller interceptor engines share the fog-visible emission with their own mask. */
-	public static final RenderType EXHAUST = RenderType.create("war_mod_interceptor_exhaust_glow",
+	private static final RenderType NORMAL_EXHAUST = RenderType.create("war_mod_interceptor_exhaust_glow",
 		RenderSetup.builder(EXHAUST_GLOW_PIPELINE)
 			.withTexture("Sampler0", EXHAUST_FRINGE_TEXTURE).createRenderSetup());
 
+	private static final RenderType IRIS_EXHAUST_CORE = RenderType.create("war_mod_icbm_exhaust_core_iris",
+		RenderSetup.builder(RenderPipelines.EYES)
+			.withTexture("Sampler0", EXHAUST_CORE_TEXTURE).createRenderSetup());
+	public static RenderType EXHAUST_CORE = NORMAL_EXHAUST_CORE;
+	public static RenderType EXHAUST = NORMAL_EXHAUST;
 	private static boolean irisActive;
 
 	static {
@@ -85,11 +96,22 @@ public final class IcbmRenderPipelines {
 
 	private IcbmRenderPipelines() { }
 
+	/** Give the trail the same depth order as the fireball and cloud. */
+	public static RenderType trail() {
+		return WarheadRenderPipelines.hasBlastMaterials() ? WarheadRenderPipelines.NUCLEAR_SMOKE : SMOKE;
+	}
+
+	public static RenderType glint() {
+		return WarheadRenderPipelines.hasBlastMaterials() ? WarheadRenderPipelines.NUCLEAR_SMOKE : EXHAUST_CORE;
+	}
+
 	private static void refreshIrisState() {
 		boolean active = IrisShaderState.active();
 		if (active == irisActive) return;
 		irisActive = active;
 		SMOKE = active ? IRIS_SMOKE : NORMAL_SMOKE;
+		EXHAUST_CORE = active ? IRIS_EXHAUST_CORE : NORMAL_EXHAUST_CORE;
+		EXHAUST = active ? EXHAUST_FRINGE : NORMAL_EXHAUST;
 	}
 
 	private static Identifier texture(final String name) {

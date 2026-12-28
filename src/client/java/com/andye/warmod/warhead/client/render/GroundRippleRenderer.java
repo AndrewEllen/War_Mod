@@ -1,11 +1,189 @@
 package com.andye.warmod.warhead.client.render;
 
-import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.andye.warmod.WarMod;
+import com.mojang.blaze3d.GpuFormat;
+import com.mojang.blaze3d.buffers.GpuBuffer;
+import com.mojang.blaze3d.textures.GpuTexture;
+import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.blaze3d.pipeline.BindGroupLayout;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.TextureTarget;
+import com.mojang.blaze3d.shaders.UniformType;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.textures.FilterMode;
+import java.util.Optional;
+import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
+import org.lwjgl.system.MemoryStack;
 
+/** Render once after the world (including Iris, if present) and before the hand.
+ * Treat displacement as optical only. No block, collision or depth writes. */
 public final class GroundRippleRenderer {
-	private GroundRippleRenderer() { }
-	public static void render(final PoseStack.Pose pose, final VertexConsumer buffer, final GroundRippleRenderState state) {
-		GroundRippleMesh.render(pose, buffer, state);
-	}
+    static final int MAX_FRONTS = 4;
+    record Wave(Vec3 source, float radius, float height, float width, float air, float score) {}
+
+    /** Keep the strongest fronts for the current camera. Each contributes
+     * both terrain motion and optical refraction in a single colour copy. */
+    static void collect(Wave[] waves, Vec3 source, float radius, float reach,
+            float scale, boolean nuclear, float shellFade) {
+        if (!(radius > 0 && radius < reach)) return;
+        float width = (nuclear ? 24 : 13) * Math.max(0.55F, scale);
+        float height = (nuclear ? 2.25F : 1.13F) * scale
+            * Math.min(1, radius / width) * Math.min(1, (reach - radius) / width)
+            / (1 + 0.75F * radius / reach);
+        float air = shellFade * Math.min(1, height * 1.8F);
+        float score = height / (1 + (float)Math.abs(source.length() - radius) / width);
+        for (int i = 0; i < waves.length; i++) {
+            if (waves[i] != null && waves[i].score >= score) continue;
+            System.arraycopy(waves, i, waves, i + 1, waves.length - i - 1);
+            waves[i] = new Wave(source, radius, height, width, air, score);
+            return;
+        }
+    }
+
+    private record Front(Wave[] waves, BlastWaterSurface.Pulse water, BlastWaterSurface.Patch patch) {}
+    private static final int BYTES = 2 * 64 + (MAX_FRONTS * 2 + 3) * 16;
+    private static GpuTexture waterMap;
+    private static GpuTextureView waterView;
+    private static BlastWaterSurface.Patch uploaded;
+    private static volatile Front front;
+    private static RenderPipeline pipeline;
+    private static TextureTarget scene;
+    private static GpuBuffer parameters;
+    private static boolean failed;
+
+    private GroundRippleRenderer() {}
+
+    static void clear() {
+        front = null;
+    }
+
+    static void setFront(Wave[] waves, BlastWaterSurface.Pulse water, BlastWaterSurface.Patch patch) {
+        front = waves[0] == null && patch == null ? null : new Front(waves, water, patch);
+    }
+
+    public static void render(GameRenderer renderer) {
+        Front wave = front;
+        if (wave == null || failed) return;
+        var main = renderer.mainRenderTarget();
+        var depth = main.getDepthTextureView();
+        var color = main.getColorTexture();
+        if (color == null || depth == null || main.getColorTextureView() == null) return;
+        var camera = renderer.gameRenderState().levelRenderState.cameraRenderState;
+        // A shell can refract sky and distant terrain beyond depthFar.
+        // An observer inside it can only see the terrain ripple.
+        boolean visible = wave.patch != null;
+        for (Wave w : wave.waves) {
+            if (w == null) break;
+            double range = w.source.length();
+            if ((w.air > 0 && range > w.radius)
+                    || Math.abs(range - w.radius) <= camera.depthFar + 3 * w.width) visible = true;
+        }
+        if (!visible) return;
+        try {
+            var device = RenderSystem.getDevice();
+            if (pipeline == null) {
+                var id = Identifier.fromNamespaceAndPath(WarMod.MOD_ID, "core/ground_ripple");
+                var builder = RenderPipeline.builder(RenderPipelines.POST_PROCESSING_SNIPPET)
+                    .withLocation(id).withVertexShader(id).withFragmentShader(id)
+                    .withBindGroupLayout(BindGroupLayout.builder()
+                        .withSampler("WorldColor").withSampler("WorldDepth").withSampler("SurfaceHeight")
+                        .withUniform("WaveInfo", UniformType.UNIFORM_BUFFER).build())
+                    .withCull(false);
+                if (device.getDeviceInfo().isZZeroToOne()) builder.withShaderDefine("ZERO_ONE_NDC");
+                pipeline = builder.build();
+                if (!device.precompilePipeline(pipeline).isValid()) {
+                    throw new IllegalStateException("Ground ripple shader did not compile");
+                }
+                parameters = device.createBuffer(() -> "War Mod ripple parameters",
+                    GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, BYTES);
+            }
+            if (scene == null || scene.width != main.width || scene.height != main.height
+                    || scene.getColorTexture().getFormat() != color.getFormat()) {
+                if (scene != null) scene.destroyBuffers();
+                scene = new TextureTarget("War Mod ripple color", main.width, main.height, false, color.getFormat());
+            }
+
+            var commands = device.createCommandEncoder();
+            final int size = BlastWaterSurface.SIZE;
+            if (waterMap == null) {
+                waterMap = device.createTexture(() -> "War Mod waterline",
+                    GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST,
+                    GpuFormat.R32_FLOAT, size, size, 1, 1);
+                waterView = device.createTextureView(waterMap);
+            }
+            if (wave.patch != null && wave.patch != uploaded) {
+                // Reuse the texture for all frames between terrain updates.
+                try (var memory = MemoryStack.stackPush()) {
+                    var data = memory.malloc(size * size * Float.BYTES);
+                    data.asFloatBuffer().put(wave.patch.water());
+                    commands.writeToTexture(waterMap, data, 0, 0, 0, 0, size, size);
+                }
+                uploaded = wave.patch;
+            }
+            try (var memory = MemoryStack.stackPush()) {
+                var bytes = memory.malloc(BYTES);
+                var clip = new Matrix4f(camera.projectionMatrix).mul(camera.viewRotationMatrix);
+                clip.get(0, bytes);
+                clip.invert().get(64, bytes);
+                bytes.position(128);
+                for (Wave w : wave.waves) {
+                    if (w == null) {
+                        for (int i = 0; i < 8; i++) bytes.putFloat(0);
+                        continue;
+                    }
+                    boolean land = Math.abs(w.source.length() - w.radius) <= camera.depthFar + 3 * w.width;
+                    bytes.putFloat((float)w.source.x).putFloat((float)w.source.y)
+                        .putFloat((float)w.source.z).putFloat(w.radius);
+                    bytes.putFloat(land ? w.height : 0).putFloat(w.width).putFloat(w.air).putFloat(0);
+                }
+                if (wave.patch != null) {
+                    var water = wave.water;
+                    bytes.putFloat((float)water.source().x).putFloat((float)water.source().y)
+                        .putFloat((float)water.source().z).putFloat(water.radius());
+                    bytes.putFloat((float)(camera.pos.x - wave.patch.x())).putFloat((float)(camera.pos.z - wave.patch.z()))
+                        .putFloat((float)camera.pos.y).putFloat((float)(wave.patch.plane() - camera.pos.y));
+                    bytes.putFloat(water.speed()).putFloat(water.reach()).putFloat(water.strength())
+                        .putFloat(BlastWaterSurface.DECAY_TICKS);
+                } else {
+                    for (int i = 0; i < 12; i++) bytes.putFloat(0);
+                }
+                commands.writeToBuffer(parameters.slice(), bytes.flip());
+            }
+            commands.copyTextureToTexture(color, scene.getColorTexture(), 0, 0, 0, 0, 0, main.width, main.height);
+            var samplers = RenderSystem.getSamplerCache();
+            try (var pass = commands.createRenderPass(() -> "War Mod ground wave",
+                    main.getColorTextureView(), Optional.empty())) {
+                pass.setPipeline(pipeline);
+                RenderSystem.bindDefaultUniforms(pass);
+                pass.setUniform("WaveInfo", parameters);
+                pass.bindTexture("WorldColor", scene.getColorTextureView(), samplers.getClampToEdge(FilterMode.LINEAR));
+                pass.bindTexture("WorldDepth", depth, samplers.getClampToEdge(FilterMode.NEAREST));
+                pass.bindTexture("SurfaceHeight", waterView, samplers.getClampToEdge(FilterMode.NEAREST));
+                pass.draw(3, 1, 0, 0);
+            }
+        } catch (RuntimeException problem) {
+            failed = true;
+            WarMod.LOGGER.warn("Ground ripple unavailable", problem);
+        }
+    }
+
+    public static void close() {
+        clear();
+        BlastWaterSurface.clear();
+        if (waterView != null) waterView.close();
+        if (waterMap != null) waterMap.close();
+        waterView = null;
+        waterMap = null;
+        uploaded = null;
+        if (parameters != null) parameters.close();
+        if (scene != null) scene.destroyBuffers();
+        parameters = null;
+        scene = null;
+        pipeline = null;
+        failed = false;
+    }
 }

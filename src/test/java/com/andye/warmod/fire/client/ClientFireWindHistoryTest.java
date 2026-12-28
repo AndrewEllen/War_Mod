@@ -10,6 +10,21 @@ final class ClientFireWindHistoryTest {
     private static final double EPSILON = 1.0E-8;
 
     @Test
+    void sharedHorizontalQueriesPreserveFractionalTravelAcrossWrappedHistory() {
+        var history = ClientFireVisualManager.WindHistory.initial(0, new Vec3(0.75, 0, -0.3));
+        for (long tick = 1; tick <= 500; tick++)
+            history.sample(tick, new Vec3(Math.sin(tick * 0.03), 0, Math.cos(tick * 0.02)));
+        double[] horizontal = new double[2];
+        for (double from = 330.25; from < 498; from += 3.75) {
+            history.displacementXZ(from, 500.6, horizontal);
+            assertEquals(history.displacementX(from, 500.6), horizontal[0], EPSILON);
+            assertEquals(history.displacementZ(from, 500.6), horizontal[1], EPSILON);
+        }
+        history.displacementXZ(Double.NaN, 501, horizontal);
+        assertEquals(0, horizontal[0]); assertEquals(0, horizontal[1]);
+    }
+
+    @Test
     void aNewSnapshotWindCannotChangePastSmokeAdvection() {
         ClientFireVisualManager.WindHistory original =
             ClientFireVisualManager.WindHistory.initial(0L, new Vec3(1.0, 0.0, 0.0));

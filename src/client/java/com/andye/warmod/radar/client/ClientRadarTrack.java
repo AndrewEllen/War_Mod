@@ -49,7 +49,7 @@ public final class ClientRadarTrack {
             RadarTerminalPlanSnapshot plan = snapshot.terminalPlan().get();
             return WarheadTrajectory.position(plan.startPosition(), plan.targetPosition(),
                 Math.max(0, time - plan.launchGameTime()), plan.flightTicks(),
-                plan.clusterIndex(), plan.clusterCount());
+                plan.clusterIndex(), plan.clusterCount(), plan.inheritedVelocity());
         }
         if (snapshot.carrierPlan().isPresent()) {
             RadarCarrierPlanSnapshot plan = snapshot.carrierPlan().get();
@@ -66,7 +66,7 @@ public final class ClientRadarTrack {
             RadarTerminalPlanSnapshot plan = snapshot.terminalPlan().get();
             return WarheadTrajectory.velocity(plan.startPosition(), plan.targetPosition(),
                 Math.max(0, time - plan.launchGameTime()), plan.flightTicks(),
-                plan.clusterIndex(), plan.clusterCount());
+                plan.clusterIndex(), plan.clusterCount(), plan.inheritedVelocity());
         }
         if (snapshot.carrierPlan().isPresent()) {
             RadarCarrierPlanSnapshot plan = snapshot.carrierPlan().get();
@@ -157,7 +157,7 @@ public final class ClientRadarTrack {
         for (int index = 0; index <= 48; index++)
             result.add(WarheadTrajectory.position(plan.startPosition(), plan.targetPosition(),
                 terminalDuration * index / 48, plan.flightTicks(),
-                plan.clusterIndex(), plan.clusterCount()));
+                plan.clusterIndex(), plan.clusterCount(), plan.inheritedVelocity()));
         return List.copyOf(result);
     }
 

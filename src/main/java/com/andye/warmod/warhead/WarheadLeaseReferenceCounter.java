@@ -22,6 +22,7 @@ final class WarheadLeaseReferenceCounter {
         return current - 1;
     }
 
+    int distinctChunks() { return counts.size(); }
     int count(final long packedChunk) { return counts.get(packedChunk); }
     void clear() { counts.clear(); }
 }

@@ -82,6 +82,12 @@ public final class WarModServerWorkScheduler {
         state.reservations.merge(workClass, Math.min(nanos, NORMAL_TARGET_NANOS), Math::max);
     }
 
+    /** Includes vanilla and other mods, unlike the cooperative work counter. */
+    public static synchronized long elapsedTickNanos(final ServerLevel level) {
+        TickState state = STATES.get(level.getServer());
+        return state == null ? Long.MAX_VALUE : Math.max(0L, System.nanoTime() - state.tickStartNanos);
+    }
+
     public static synchronized long hardDeadline(final ServerLevel level) {
         if (level == null) return System.nanoTime();
         TickState state = STATES.get(level.getServer());

@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead.client.render;
 
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import com.andye.warmod.warhead.WarheadVisualMath;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -59,7 +60,7 @@ public final class ReentryPlasmaFilamentRenderer {
 	private static void put(final PoseStack.Pose pose, final VertexConsumer buffer, final float x, final float y,
 		final float z, final float u, final float v, final int alpha) {
 		buffer.addVertex(pose, x, y, z).setColor(232, 248, 255, alpha).setUv(u, v)
-			.setOverlay(0).setLight(0xF000F0).setNormal(pose, x, 0.25F, z);
+			.setOverlay(OverlayTexture.NO_OVERLAY).setLight(0xF000F0).setNormal(pose, x, 0.25F, z);
 	}
 
 	private record Point(float x, float y, float z) { }

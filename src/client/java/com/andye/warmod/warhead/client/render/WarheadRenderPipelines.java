@@ -23,11 +23,18 @@ public final class WarheadRenderPipelines {
         "minecraft", "textures/particle/big_smoke_4.png");
     private static final Identifier EXPLOSION_MASK = Identifier.fromNamespaceAndPath(
         "minecraft", "textures/particle/explosion_0.png");
+    private static final Identifier CLOUD_NOISE = texture("smoke_lobe.png");
 
-    /* Stable/PR20 pipelines. These are intentionally unchanged for Sodium and vanilla. */
+    /* World passes for vanilla and Sodium. */
     private static final RenderPipeline CONDENSATION_PIPELINE = condensation();
-    private static final RenderPipeline PRESSURE_PIPELINE =
-        translucent("pipeline/war_mod_pressure_shell", false);
+    private static final RenderPipeline PRESSURE_PIPELINE = RenderPipelines.register(
+        RenderPipeline.builder(RenderPipelines.ENTITY_SNIPPET)
+            .withLocation("pipeline/war_mod_pressure_shell")
+            .withVertexShader(Identifier.fromNamespaceAndPath(WarMod.MOD_ID, "core/pressure_shell"))
+            .withFragmentShader(Identifier.fromNamespaceAndPath(WarMod.MOD_ID, "core/pressure_shell"))
+            .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
+            .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false))
+            .withCull(false).build());
     private static final RenderPipeline SHOCKWAVE_PIPELINE =
         translucent("pipeline/war_mod_shockwave_ribbons", false);
     private static final RenderPipeline GROUND_DUST_PIPELINE =
@@ -37,7 +44,7 @@ public final class WarheadRenderPipelines {
     private static final RenderPipeline HEAVY_SMOKE_CORE_PIPELINE =
         smokeCutout("pipeline/war_mod_heavy_smoke_core", 0.085F);
     private static final RenderPipeline NUCLEAR_SMOKE_PIPELINE =
-        smokeCutout("pipeline/war_mod_nuclear_smoke", 0.045F);
+        softCloud();
     private static final RenderPipeline NUCLEAR_FIRE_PIPELINE = nuclearFire();
     private static final RenderPipeline COOL_FIRE_PIPELINE =
         emissiveTranslucent("pipeline/war_mod_cooling_fire", false, 0.025F);
@@ -50,16 +57,6 @@ public final class WarheadRenderPipelines {
             .withShaderDefine("NO_OVERLAY")
             .withShaderDefine("NO_CARDINAL_LIGHTING")
             .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, true))
-            .withCull(false).build());
-    private static final RenderPipeline GROUND_RIPPLE_PIPELINE = RenderPipelines.register(
-        RenderPipeline.builder(RenderPipelines.ENTITY_SNIPPET)
-            .withLocation("pipeline/war_mod_ground_ripple")
-            .withVertexShader(Identifier.fromNamespaceAndPath(WarMod.MOD_ID, "core/ground_ripple"))
-            .withFragmentShader(Identifier.fromNamespaceAndPath(WarMod.MOD_ID, "core/ground_ripple"))
-            .withShaderDefine("NO_OVERLAY")
-            .withShaderDefine("NO_CARDINAL_LIGHTING")
-            .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
-            .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false))
             .withCull(false).build());
     private static final RenderPipeline TERRAIN_DEFORMATION_PIPELINE = RenderPipelines.register(
         RenderPipeline.builder(RenderPipelines.ENTITY_SNIPPET)
@@ -77,6 +74,7 @@ public final class WarheadRenderPipelines {
             .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, true))
             .withCull(false).build());
 
+    // The generic explosion atlas has hard, square texels and writes depth.
     private static final RenderType NORMAL_CONE = create("war_mod_cone", CONDENSATION_PIPELINE,
         texture("vapor_noise.png"), false, false, true);
     private static final RenderType NORMAL_VAPOR_BAND = create("war_mod_vapor_band", CONDENSATION_PIPELINE,
@@ -85,8 +83,6 @@ public final class WarheadRenderPipelines {
         texture("pressure_shell.png"), true, false, true);
     private static final RenderType NORMAL_TERRAIN_DEFORMATION = create("war_mod_terrain_deformation",
         TERRAIN_DEFORMATION_PIPELINE, TextureAtlas.LOCATION_BLOCKS, true, false, false);
-    private static final RenderType NORMAL_GROUND_RIPPLE = create("war_mod_ground_ripple",
-        GROUND_RIPPLE_PIPELINE, texture("ground_ripple_noise.png"), true, false, true);
     private static final RenderType NORMAL_SHOCKWAVE = create("war_mod_shockwave", SHOCKWAVE_PIPELINE,
         texture("shockwave_strip.png"), true, false, true);
     private static final RenderType NORMAL_GROUND_DUST = create("war_mod_ground_dust", GROUND_DUST_PIPELINE,
@@ -95,10 +91,10 @@ public final class WarheadRenderPipelines {
         PARTICLE_MASK, true, false, false);
     private static final RenderType NORMAL_HEAVY_SMOKE_CORE = create("war_mod_heavy_smoke_core",
         HEAVY_SMOKE_CORE_PIPELINE, PARTICLE_MASK, true, false, false);
-    private static final RenderType NORMAL_NUCLEAR_SMOKE = create("war_mod_nuclear_smoke",
-        NUCLEAR_SMOKE_PIPELINE, PARTICLE_MASK, true, false, false);
+    private static final RenderType NORMAL_NUCLEAR_SMOKE = createClamped("war_mod_nuclear_smoke",
+        NUCLEAR_SMOKE_PIPELINE, CLOUD_NOISE, true, true);
     private static final RenderType NORMAL_NUCLEAR_FIRE = createClamped("war_mod_nuclear_fire",
-        NUCLEAR_FIRE_PIPELINE, PARTICLE_MASK, false, true);
+        NUCLEAR_FIRE_PIPELINE, CLOUD_NOISE, false, true);
     private static final RenderType NORMAL_FIREBALL_CORE = createClamped("war_mod_fireball_core",
         FIREBALL_CORE_PIPELINE, PARTICLE_MASK, false, false);
     private static final RenderType NORMAL_FIREBALL_COOL = createClamped("war_mod_fireball_cool",
@@ -133,8 +129,6 @@ public final class WarheadRenderPipelines {
         texture("pressure_shell.png"), true);
     private static final RenderType IRIS_TERRAIN_DEFORMATION = create("war_mod_terrain_deformation_iris",
         RenderPipelines.ENTITY_CUTOUT, TextureAtlas.LOCATION_BLOCKS, true, true, false);
-    private static final RenderType IRIS_GROUND_RIPPLE = create("war_mod_ground_ripple_iris",
-        RenderPipelines.ENTITY_TRANSLUCENT, texture("ground_ripple_noise.png"), true, true, true);
     private static final RenderType IRIS_SHOCKWAVE = irisParticle("war_mod_shockwave_iris",
         texture("shockwave_strip.png"), true);
     private static final RenderType IRIS_GROUND_DUST = irisParticle("war_mod_ground_dust_iris",
@@ -143,9 +137,16 @@ public final class WarheadRenderPipelines {
         PARTICLE_MASK, true);
     private static final RenderType IRIS_HEAVY_SMOKE_CORE = irisParticle("war_mod_heavy_smoke_core_iris",
         PARTICLE_MASK, true);
-    private static final RenderType IRIS_NUCLEAR_SMOKE = irisParticle("war_mod_nuclear_smoke_iris",
-        PARTICLE_MASK, true);
-    private static final RenderType IRIS_NUCLEAR_FIRE = irisDepthWritingEmissive("war_mod_nuclear_fire_iris",
+    // In 26.2 Iris routes this stock entity pipeline to entities_translucent
+    // with depth testing but no depth writes. ENTITY_TRANSLUCENT writes depth
+    // even for the faint edge of a sprite and cuts holes into the next layer.
+    private static final RenderType IRIS_BLAST = createClamped("war_mod_blast_iris",
+        RenderPipelines.BANNER_PATTERN, texture("icbm_exhaust_fringe.png"), true, true);
+    // Untagged packs still require the same sorted, read-only depth
+    // state. Only the UV encoding changes with the companion pack.
+    private static final RenderType IRIS_NUCLEAR_SMOKE = createClamped("war_mod_nuclear_smoke_iris",
+        RenderPipelines.BANNER_PATTERN, texture("icbm_exhaust_fringe.png"), true, true);
+    private static final RenderType IRIS_NUCLEAR_FIRE = irisParticle("war_mod_nuclear_fire_iris",
         PARTICLE_MASK, true);
     private static final RenderType IRIS_FIREBALL_CORE = irisEmissive("war_mod_fireball_core_iris",
         PARTICLE_MASK);
@@ -172,12 +173,12 @@ public final class WarheadRenderPipelines {
     public static RenderType VAPOR_BAND = NORMAL_VAPOR_BAND;
     public static RenderType PRESSURE_SHELL = NORMAL_PRESSURE_SHELL;
     public static RenderType TERRAIN_DEFORMATION = NORMAL_TERRAIN_DEFORMATION;
-    public static RenderType GROUND_RIPPLE = NORMAL_GROUND_RIPPLE;
     public static RenderType SHOCKWAVE = NORMAL_SHOCKWAVE;
     public static RenderType GROUND_DUST = NORMAL_GROUND_DUST;
     public static RenderType HEAVY_SMOKE = NORMAL_HEAVY_SMOKE;
     public static RenderType HEAVY_SMOKE_CORE = NORMAL_HEAVY_SMOKE_CORE;
     public static RenderType NUCLEAR_SMOKE = NORMAL_NUCLEAR_SMOKE;
+    public static RenderType IMPACT_CLOUD = NORMAL_NUCLEAR_SMOKE;
     public static RenderType NUCLEAR_FIRE = NORMAL_NUCLEAR_FIRE;
     public static RenderType FIREBALL_CORE = NORMAL_FIREBALL_CORE;
     public static RenderType FIREBALL_COOL = NORMAL_FIREBALL_COOL;
@@ -201,20 +202,31 @@ public final class WarheadRenderPipelines {
 
     public static boolean compatibilityRendererActive() { return irisActive; }
 
+    private static boolean blastMaterials;
+
+    public static boolean hasBlastMaterials() { return blastMaterials; }
+
+    // Only the companion shader decodes material numbers in the U coordinate.
+    public static float blastU(float u, int material) {
+        return blastMaterials ? u + 4.0F * material : u;
+    }
+
     private static void refreshIrisState() {
         boolean active = IrisShaderState.active();
-        if (active == irisActive) return;
+        boolean tagged = active && IrisShaderState.hasBlastMaterials();
+        if (active == irisActive && tagged == blastMaterials) return;
+        blastMaterials = tagged;
         irisActive = active;
-        CONE = active ? IRIS_CONE : NORMAL_CONE;
-        VAPOR_BAND = active ? IRIS_VAPOR_BAND : NORMAL_VAPOR_BAND;
-        PRESSURE_SHELL = active ? IRIS_PRESSURE_SHELL : NORMAL_PRESSURE_SHELL;
+        CONE = tagged ? IRIS_BLAST : active ? IRIS_CONE : NORMAL_CONE;
+        VAPOR_BAND = tagged ? IRIS_BLAST : active ? IRIS_VAPOR_BAND : NORMAL_VAPOR_BAND;
+        PRESSURE_SHELL = tagged ? IRIS_BLAST : active ? IRIS_PRESSURE_SHELL : NORMAL_PRESSURE_SHELL;
         TERRAIN_DEFORMATION = active ? IRIS_TERRAIN_DEFORMATION : NORMAL_TERRAIN_DEFORMATION;
-        GROUND_RIPPLE = active ? IRIS_GROUND_RIPPLE : NORMAL_GROUND_RIPPLE;
         SHOCKWAVE = active ? IRIS_SHOCKWAVE : NORMAL_SHOCKWAVE;
-        GROUND_DUST = active ? IRIS_GROUND_DUST : NORMAL_GROUND_DUST;
+        GROUND_DUST = tagged ? IRIS_BLAST : active ? IRIS_GROUND_DUST : NORMAL_GROUND_DUST;
         HEAVY_SMOKE = active ? IRIS_HEAVY_SMOKE : NORMAL_HEAVY_SMOKE;
         HEAVY_SMOKE_CORE = active ? IRIS_HEAVY_SMOKE_CORE : NORMAL_HEAVY_SMOKE_CORE;
-        NUCLEAR_SMOKE = active ? IRIS_NUCLEAR_SMOKE : NORMAL_NUCLEAR_SMOKE;
+        IMPACT_CLOUD = active ? IRIS_NUCLEAR_SMOKE : NORMAL_NUCLEAR_SMOKE;
+        NUCLEAR_SMOKE = tagged ? IRIS_BLAST : IMPACT_CLOUD;
         NUCLEAR_FIRE = active ? IRIS_NUCLEAR_FIRE : NORMAL_NUCLEAR_FIRE;
         FIREBALL_CORE = active ? IRIS_FIREBALL_CORE : NORMAL_FIREBALL_CORE;
         FIREBALL_HOT = active ? IRIS_FIREBALL_HOT : NORMAL_FIREBALL_HOT;
@@ -319,13 +331,24 @@ public final class WarheadRenderPipelines {
         return RenderPipelines.register(
             RenderPipeline.builder(RenderPipelines.ENTITY_EMISSIVE_SNIPPET)
                 .withLocation("pipeline/war_mod_nuclear_fire")
+                .withFragmentShader(Identifier.fromNamespaceAndPath(WarMod.MOD_ID, "core/billowing_particle"))
                 .withShaderDefine("ALPHA_CUTOUT", 0.045F)
                 .withShaderDefine("NO_OVERLAY")
                 .withShaderDefine("NO_CARDINAL_LIGHTING")
-                .withColorTargetState(new ColorTargetState(BlendFunction.ADDITIVE))
+                .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
                 .withDepthStencilState(
-                    new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, true))
+                    new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false))
                 .withCull(false).build());
+    }
+
+    private static RenderPipeline softCloud() {
+        return RenderPipelines.register(RenderPipeline.builder(RenderPipelines.ENTITY_SNIPPET)
+            .withLocation("pipeline/war_mod_nuclear_smoke")
+            .withFragmentShader(Identifier.fromNamespaceAndPath(WarMod.MOD_ID, "core/billowing_particle"))
+            .withShaderDefine("NO_OVERLAY").withShaderDefine("NO_CARDINAL_LIGHTING")
+            .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
+            .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false))
+            .withCull(false).build());
     }
 
     private static RenderPipeline translucent(final String location, final boolean writeDepth) {

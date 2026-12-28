@@ -2,6 +2,7 @@ package com.andye.warmod.warhead.client;
 
 import com.andye.warmod.warhead.network.ClientboundWarheadDebrisPayload;
 import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -19,12 +20,12 @@ import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
-/** Client-side rigid terrain fragments with swept collision and long smoke trails. */
+/** Client-side rigid terrain fragments with swept collision and time-stamped dust emissions. */
 public final class ClientDebrisBatchManager {
     public static final ClientDebrisBatchManager INSTANCE = new ClientDebrisBatchManager();
     private static final int MAX_BATCHES = 64;
     private static final int MAX_RENDERED_PARTS = 12_288;
-    private static final int TRAIL_SAMPLES = 64;
+    public static final int TRAIL_TICKS = 34;
     private static final int MAX_CATCH_UP_STEPS = 6;
     private static final int SETTLED_LIFETIME_TICKS = 40;
     private static final int HARD_LIFETIME_TICKS = 200;
@@ -118,7 +119,7 @@ public final class ClientDebrisBatchManager {
             pieces.add(new Piece(
                 new Vec3(entry.offsetX(), entry.offsetY(), entry.offsetZ()),
                 velocity, angularVelocity, visualScale, lifetime, List.copyOf(parts),
-                mass, collisionExtent, collisionGrace));
+                mass, collisionExtent, collisionGrace, payload.impactId().hashCode() ^ pieces.size()));
         }
         batches.put(payload.impactId(), new Batch(
             new Vec3(payload.originX(), payload.originY(), payload.originZ()),
@@ -166,7 +167,7 @@ public final class ClientDebrisBatchManager {
                 float renderedAge = Math.max(0.001F, piece.age + partial);
                 Vec3 effectiveSpin = piece.settled ? Vec3.ZERO
                     : interpolatedRotation.scale(1.0 / renderedAge);
-                List<Vec3> trail = piece.trail(batch.origin.add(piece.offset));
+                List<Emission> trail = piece.trail.snapshot();
                 for (int partIndex = 0; partIndex < piece.parts.size()
                     && result.size() < MAX_RENDERED_PARTS; partIndex++) {
                     Part part = piece.parts.get(partIndex);
@@ -176,7 +177,7 @@ public final class ClientDebrisBatchManager {
                     Vec3 position = worldRoot.add(local.x, local.y, local.z);
                     result.add(new RenderSample(batchEntry.getKey(), pieceIndex,
                         partIndex, part.state, position, piece.velocity, effectiveSpin,
-                        renderedAge, piece.scale, piece.settled, trail));
+                        renderedAge, piece.scale, piece.settled, partIndex == 0 ? trail : List.of()));
                 }
             }
         }
@@ -232,6 +233,17 @@ public final class ClientDebrisBatchManager {
             || solid(level, position.add(0.0, 0.0, -sample), collisionCache);
     }
 
+    // Only a descending piece that actually struck its underside can
+    // rebound. Keep slide and spin, lose energy, and cap repeated contacts.
+    static Vec3 rebound(Vec3 incoming, double mass, int contacts) {
+        if (contacts >= 2 || incoming.y >= -0.23) return Vec3.ZERO;
+        double restitution = 0.19 + 0.28 / Math.sqrt(Math.max(1, mass));
+        if (contacts > 0) restitution *= 0.58;
+        double up = -incoming.y * restitution;
+        if (up < 0.105) return Vec3.ZERO;
+        return new Vec3(incoming.x * 0.57, up, incoming.z * 0.57);
+    }
+
     private static boolean solid(final ClientLevel level, final Vec3 position,
         final Long2ByteOpenHashMap collisionCache) {
         BlockPos blockPosition = BlockPos.containing(position);
@@ -257,9 +269,7 @@ public final class ClientDebrisBatchManager {
         private final double mass;
         private final double collisionExtent;
         private final int collisionGraceTicks;
-        private final double[] trailX = new double[TRAIL_SAMPLES];
-        private final double[] trailY = new double[TRAIL_SAMPLES];
-        private final double[] trailZ = new double[TRAIL_SAMPLES];
+        private final Wake trail;
         private Vec3 position = Vec3.ZERO;
         private Vec3 previousPosition = Vec3.ZERO;
         private Vec3 velocity;
@@ -268,18 +278,14 @@ public final class ClientDebrisBatchManager {
         private Vec3 angularVelocity;
         private int age;
         private int settledAge;
-        private int trailHead;
-        private int trailCount;
-        private int trailRevision;
-        private int cachedTrailRevision = -1;
-        private List<Vec3> cachedTrail = List.of();
+        private int bounces;
         private boolean settled;
         private boolean terminal;
 
         private Piece(final Vec3 offset, final Vec3 velocity,
             final Vec3 angularVelocity, final float scale, final int lifetime,
             final List<Part> parts, final double mass,
-            final double collisionExtent, final int collisionGraceTicks) {
+            final double collisionExtent, final int collisionGraceTicks, final int seed) {
             this.offset = offset;
             this.velocity = velocity;
             this.angularVelocity = angularVelocity;
@@ -289,12 +295,13 @@ public final class ClientDebrisBatchManager {
             this.mass = mass;
             this.collisionExtent = collisionExtent;
             this.collisionGraceTicks = collisionGraceTicks;
-            recordTrail(position);
+            this.trail = new Wake(seed);
         }
 
         private void tick(final ClientLevel level, final Vec3 worldOrigin,
             final Long2ByteOpenHashMap collisionCache) {
             if (terminal) return;
+            trail.expire(age);
             if (settled) {
                 previousPosition = position;
                 previousRotation = rotation;
@@ -326,12 +333,22 @@ public final class ClientDebrisBatchManager {
                     if (collides(level, worldOrigin.add(candidate),
                         collisionExtent, collisionCache)) {
                         position = safe;
+                        Vec3 rebound = rebound(accelerated, mass, bounces);
+                        if (rebound != Vec3.ZERO && collides(level, worldOrigin.add(
+                                safe.x, candidate.y, safe.z), collisionExtent, collisionCache)) {
+                            velocity = rebound;
+                            bounces++;
+                            angularVelocity = angularVelocity.scale(-0.42).add(
+                                rebound.z * 0.18, 0, -rebound.x * 0.18);
+                            rotation = rotation.add(angularVelocity);
+                            age++;
+                            return;
+                        }
                         previousPosition = safe;
                         velocity = Vec3.ZERO;
                         angularVelocity = Vec3.ZERO;
                         settled = true;
                         settledAge = 0;
-                        recordTrail(position);
                         age++;
                         return;
                     }
@@ -343,31 +360,45 @@ public final class ClientDebrisBatchManager {
             angularVelocity = angularVelocity.scale(
                 Math.max(0.965, 0.990 - mass * 0.00008));
             rotation = rotation.add(angularVelocity);
-            recordTrail(position);
+            // The block is interpolated between age and age+1 during this
+            // step. Shed at the start, before this tick's motion is drawn.
+            trail.shed(age + 1, worldOrigin, previousPosition, accelerated, lifetime);
             age++;
         }
+    }
 
-        private void recordTrail(final Vec3 point) {
-            trailX[trailHead] = point.x;
-            trailY[trailHead] = point.y;
-            trailZ[trailHead] = point.z;
-            trailHead = (trailHead + 1) % TRAIL_SAMPLES;
-            trailCount = Math.min(TRAIL_SAMPLES, trailCount + 1);
-            trailRevision++;
+    public record Emission(int tick, Vec3 position, Vec3 velocity) { }
+
+    // Only a short window is live. A render snapshot can outlast a tick, so
+    // never hand a mutable ring to the deferred geometry submission.
+    static final class Wake {
+        private final ArrayDeque<Emission> live = new ArrayDeque<>();
+        private final int stride;
+        private final int phase;
+        private List<Emission> cached = List.of();
+
+        Wake(int seed) {
+            stride = 2 + Math.floorMod(seed, 3);
+            phase = Math.floorMod(seed >>> 4, stride);
         }
 
-        private List<Vec3> trail(final Vec3 origin) {
-            if (trailCount < 2) return List.of();
-            if (cachedTrailRevision == trailRevision) return cachedTrail;
-            ArrayList<Vec3> points = new ArrayList<>(trailCount);
-            int first = Math.floorMod(trailHead - trailCount, TRAIL_SAMPLES);
-            for (int index = 0; index < trailCount; index++) {
-                int slot = (first + index) % TRAIL_SAMPLES;
-                points.add(origin.add(trailX[slot], trailY[slot], trailZ[slot]));
+        void shed(int tick, Vec3 origin, Vec3 point, Vec3 velocity, int lifetime) {
+            if (tick % stride != phase || velocity.lengthSqr() < 0.04
+                    || tick + TRAIL_TICKS > lifetime) return;
+            live.addLast(new Emission(tick, origin.add(point), velocity));
+            cached = null;
+        }
+
+        void expire(int tick) {
+            while (!live.isEmpty() && tick - live.getFirst().tick() >= TRAIL_TICKS) {
+                live.removeFirst();
+                cached = null;
             }
-            cachedTrail = List.copyOf(points);
-            cachedTrailRevision = trailRevision;
-            return cachedTrail;
+        }
+
+        List<Emission> snapshot() {
+            if (cached == null) cached = List.copyOf(live);
+            return cached;
         }
     }
 
@@ -415,5 +446,5 @@ public final class ClientDebrisBatchManager {
 
     public record RenderSample(UUID batchId, int pieceIndex, int partIndex,
         BlockState state, Vec3 position, Vec3 velocity, Vec3 spin, float age,
-        float scale, boolean onGround, List<Vec3> trailPositions) { }
+        float scale, boolean onGround, List<Emission> emissions) { }
 }

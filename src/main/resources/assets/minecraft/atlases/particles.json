@@ -1,0 +1,5 @@
+{
+  "sources": [
+    {"type": "minecraft:single", "resource": "war_mod:effect/surface_flame_atlas"}
+  ]
+}

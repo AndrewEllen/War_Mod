@@ -91,7 +91,7 @@ public final class WarheadLaunchService {
             id,
             0,
             1,
-            SpawnContext.DIRECT
+            SpawnContext.DIRECT, Vec3.ZERO
         );
 
         result.ifPresent(value ->
@@ -107,14 +107,18 @@ public final class WarheadLaunchService {
         final MissileAffiliation affiliation,
         final Vec3 separationPosition,
         final Vec3 intendedTarget,
+        final Vec3 inheritedVelocity,
         final long parentVisualSeed,
         final WarheadPayloadType payloadType,
         final UUID radarRootTrackId
     ) {
         UUID id = UUID.randomUUID();
-        long seed = deriveSeed(id, parentVisualSeed, payloadType);
+        // A single nuclear terminal inherits the terrain seed used during approach.
+        // Cluster children still get independent seeds and their own footprints.
+        long seed = payloadType == WarheadPayloadType.NUCLEAR ? parentVisualSeed
+            : deriveSeed(id, parentVisualSeed, payloadType);
         int ticks = WarheadTrajectory.terminalFlightTicks(
-            separationPosition, intendedTarget);
+            separationPosition, intendedTarget, inheritedVelocity);
 
         Optional<LaunchResult> result = spawn(
             level,
@@ -129,7 +133,7 @@ public final class WarheadLaunchService {
             radarRootTrackId,
             0,
             1,
-            SpawnContext.CARRIER
+            SpawnContext.CARRIER, inheritedVelocity
         );
         if (payloadType == WarheadPayloadType.NUCLEAR && result.isPresent()) {
             transferCarrierPreparation(level, radarRootTrackId,
@@ -144,6 +148,7 @@ public final class WarheadLaunchService {
         final MissileAffiliation affiliation,
         final Vec3 separationPosition,
         final Vec3 intendedTarget,
+        final Vec3 inheritedVelocity,
         final long parentVisualSeed,
         final WarheadPayloadType payloadType,
         final UUID radarRootTrackId
@@ -175,7 +180,7 @@ public final class WarheadLaunchService {
                     + index * 0x9E3779B97F4A7C15L,
                 payloadType
             );
-            int ticks = WarheadTrajectory.terminalFlightTicks(start, target);
+            int ticks = WarheadTrajectory.terminalFlightTicks(start, target, inheritedVelocity);
 
             spawn(
                 level,
@@ -190,7 +195,7 @@ public final class WarheadLaunchService {
                 radarRootTrackId,
                 index,
                 4,
-                SpawnContext.CARRIER
+                SpawnContext.CARRIER, inheritedVelocity
             ).ifPresent(results::add);
         }
 
@@ -275,7 +280,7 @@ public final class WarheadLaunchService {
         final UUID radarRootTrackId,
         final int clusterIndex,
         final int clusterCount,
-        final SpawnContext context
+        final SpawnContext context, final Vec3 inheritedVelocity
     ) {
         Objects.requireNonNull(level);
         Objects.requireNonNull(start);
@@ -324,7 +329,8 @@ public final class WarheadLaunchService {
             payloadType,
             radarRootTrackId,
             clusterIndex,
-            clusterCount
+            clusterCount,
+            inheritedVelocity
         );
 
         if (!level.addFreshEntity(entity)) {
@@ -346,7 +352,7 @@ public final class WarheadLaunchService {
 
         WarheadYield exactYield = WarheadYieldRegistry.resolve(level, id,
             radarRootTrackId, payloadType);
-        if (exactYield.nuclear()) {
+        if (exactYield.nuclear() && context == SpawnContext.DIRECT) {
             WarheadPreImpactPreparationManager.scheduleKnownNuclearTerrain(level,
                 id, target, exactYield, seed,
                 ticks + IcbmConstants.IMPACT_CHUNK_TAIL_TICKS);
@@ -371,7 +377,8 @@ public final class WarheadLaunchService {
                 exactYield,
                 exactDelivery,
                 clusterIndex,
-                clusterCount
+                clusterCount,
+                inheritedVelocity
             ),
             target
         );
@@ -398,7 +405,8 @@ public final class WarheadLaunchService {
             radarRootTrackId,
             clusterIndex,
             clusterCount,
-            affiliation
+            affiliation,
+            inheritedVelocity
         ));
     }
 
@@ -504,8 +512,16 @@ public final class WarheadLaunchService {
         UUID radarRootTrackId,
         int clusterIndex,
         int clusterCount,
-        MissileAffiliation affiliation
+        MissileAffiliation affiliation,
+        Vec3 inheritedVelocity
     ) {
+        public LaunchResult(UUID warheadId, Vec3 startPosition, Vec3 intendedTarget,
+            long launchGameTime, int flightTicks, long visualSeed, WarheadPayloadType payloadType,
+            UUID radarRootTrackId, int clusterIndex, int clusterCount, MissileAffiliation affiliation) {
+            this(warheadId, startPosition, intendedTarget, launchGameTime, flightTicks, visualSeed,
+                payloadType, radarRootTrackId, clusterIndex, clusterCount, affiliation, Vec3.ZERO);
+        }
+
         public LaunchResult(
             final UUID warheadId,
             final Vec3 startPosition,
@@ -527,7 +543,7 @@ public final class WarheadLaunchService {
                 radarRootTrackId,
                 0,
                 1,
-                MissileAffiliation.unowned()
+                MissileAffiliation.unowned(), Vec3.ZERO
             );
         }
     }

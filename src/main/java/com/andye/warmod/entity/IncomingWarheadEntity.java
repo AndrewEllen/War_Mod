@@ -65,6 +65,7 @@ public final class IncomingWarheadEntity extends Entity {
     private int flightTicks;
     private int clusterIndex;
     private int clusterCount = 1;
+    private Vec3 inheritedVelocity = Vec3.ZERO;
 
     private boolean impacted;
     private boolean cancelled;
@@ -72,6 +73,8 @@ public final class IncomingWarheadEntity extends Entity {
     private WarheadPayloadType payloadType = WarheadPayloadType.CONVENTIONAL;
     private WarheadYield authoritativeYield;
     private boolean authoritativeCustomFire;
+    private Vec3 predictedContact;
+    private long refreshContactAt;
 
     private final Set<ChunkPos> heldTicketChunks = new HashSet<>();
     private int pausedSimulationTicks;
@@ -103,7 +106,8 @@ public final class IncomingWarheadEntity extends Entity {
         final WarheadPayloadType payloadType,
         final UUID radarRootTrackId,
         final int clusterIndex,
-        final int clusterCount
+        final int clusterCount,
+        final Vec3 inheritedVelocity
     ) {
         this(type, level);
         this.warheadId = Objects.requireNonNull(warheadId);
@@ -117,6 +121,7 @@ public final class IncomingWarheadEntity extends Entity {
         this.payloadType = Objects.requireNonNull(payloadType);
         this.radarRootTrackId = Objects.requireNonNull(radarRootTrackId);
         this.clusterIndex = clusterIndex;
+        this.inheritedVelocity = Objects.requireNonNull(inheritedVelocity);
         this.clusterCount = Math.max(1, clusterCount);
         setPos(startPosition);
     }
@@ -153,7 +158,8 @@ public final class IncomingWarheadEntity extends Entity {
             Math.max(0, elapsed - 1),
             flightTicks,
             clusterIndex,
-            clusterCount
+            clusterCount,
+            inheritedVelocity
         );
         Vec3 next = WarheadTrajectory.position(
             startPosition,
@@ -161,7 +167,8 @@ public final class IncomingWarheadEntity extends Entity {
             elapsed,
             flightTicks,
             clusterIndex,
-            clusterCount
+            clusterCount,
+            inheritedVelocity
         );
 
         if (!next.isFinite() || !previous.isFinite()) {
@@ -185,8 +192,7 @@ public final class IncomingWarheadEntity extends Entity {
         final double elapsed) {
         if (payloadType != WarheadPayloadType.NUCLEAR) return;
         WarheadYield yield = persistentYield(level);
-        Vec3 effective = WarheadExplosionWorkManager.resolveDetonationCenter(
-            level, intendedTarget, yield);
+        Vec3 effective = preparedContact(level, yield);
         long remaining = ceilRemainingTicks(flightTicks - elapsed);
         /* Carrier preparation is owned by the persistent radar/root track.  The
          * terminal has a new impact id, but must retarget and reuse that same
@@ -195,6 +201,28 @@ public final class IncomingWarheadEntity extends Entity {
             radarRootTrackId(), effective, yield, visualSeed,
             authoritativeCustomFire,
             level.getGameTime() + remaining);
+    }
+
+    /**
+     * A single terminal follows a straight line with non-linear speed. Predict
+     * the last part of that same ray once the approach is loaded. A target
+     * inside a hill otherwise discards every prepared chunk at first contact.
+     * This never loads terrain or replaces the authoritative per-tick ray.
+     */
+    public Vec3 preparedContact(final ServerLevel level, final WarheadYield yield) {
+        if (!yield.nuclear() || clusterCount != 1)
+            return WarheadExplosionWorkManager.resolveDetonationCenter(level, intendedTarget, yield);
+        long now = level.getGameTime();
+        if (predictedContact != null && now < refreshContactAt) return predictedContact;
+        Vec3 approach = intendedTarget.lerp(startPosition,
+            Math.min(1.0, 48.0 / Math.max(1.0, startPosition.distanceTo(intendedTarget))));
+        RaycastResult ray = raycastLoaded(level, approach, intendedTarget);
+        predictedContact = ray.hit().isPresent()
+            ? WarheadExplosionWorkManager.resolveAuthoritativeImpactCenter(level,
+                intendedTarget, ray.hit().get().getLocation(), yield)
+            : WarheadExplosionWorkManager.resolveDetonationCenter(level, intendedTarget, yield);
+        refreshContactAt = now + (ray.missingChunk() ? 8 : 40);
+        return predictedContact;
     }
 
     private WarheadYield persistentYield(final ServerLevel level) {
@@ -247,7 +275,8 @@ public final class IncomingWarheadEntity extends Entity {
                 elapsed,
                 flightTicks,
                 clusterIndex,
-                clusterCount
+                clusterCount,
+                inheritedVelocity
             );
             setPos(next);
             setDeltaMovement(velocity);
@@ -321,6 +350,7 @@ public final class IncomingWarheadEntity extends Entity {
             .orElseGet(() -> MissileAffiliation.ofOwner(ownerPlayerId));
         radarRootTrackId = input.read("RadarRootTrackId", UUIDUtil.STRING_CODEC)
             .orElse(warheadId);
+        inheritedVelocity = input.read("InheritedVelocity", Vec3.CODEC).orElse(Vec3.ZERO);
         startPosition = input.read("StartPosition", Vec3.CODEC)
             .orElse(Vec3.ZERO);
         intendedTarget = input.read("IntendedTarget", Vec3.CODEC)
@@ -390,6 +420,7 @@ public final class IncomingWarheadEntity extends Entity {
         }
         output.putInt("ClusterIndex", clusterIndex);
         output.putInt("ClusterCount", clusterCount);
+        output.store("InheritedVelocity", Vec3.CODEC, inheritedVelocity);
     }
 
     public UUID warheadId() {
@@ -435,6 +466,8 @@ public final class IncomingWarheadEntity extends Entity {
     public int clusterIndex() {
         return clusterIndex;
     }
+
+    public Vec3 inheritedVelocity() { return inheritedVelocity; }
 
     public int clusterCount() {
         return clusterCount;
@@ -496,6 +529,7 @@ public final class IncomingWarheadEntity extends Entity {
             && startPosition != null
             && intendedTarget != null
             && payloadType != null
+            && inheritedVelocity.isFinite()
             && startPosition.isFinite()
             && intendedTarget.isFinite()
             && launchGameTime != Long.MIN_VALUE
@@ -515,12 +549,11 @@ public final class IncomingWarheadEntity extends Entity {
             return;
         }
 
-        double normalized = WarheadVisualMath.normalizedSpeed(
-            velocity,
-            WarheadConstants.TRAJECTORY_SPEED_BLOCKS_PER_TICK * 1.65
-        );
+        double threshold = inheritedVelocity.lengthSqr() > 1.0E-8
+            ? WarheadVisualMath.AIR_SHOCKWAVE_SPEED_BLOCKS_PER_TICK
+            : WarheadConstants.TRAJECTORY_SPEED_BLOCKS_PER_TICK * 1.65 * 0.55;
 
-        if (normalized > 0.55 && velocity.y < 0) {
+        if (velocity.lengthSqr() >= threshold * threshold && velocity.y < 0) {
             AcousticEngine.playSound(
                 server,
                 position,
@@ -677,7 +710,6 @@ public final class IncomingWarheadEntity extends Entity {
     }
 
     private Set<ChunkPos> desiredStreamingWindow(final double elapsed) {
-        HashSet<ChunkPos> desired = new HashSet<>();
         double future = Math.min(
             flightTicks,
             elapsed + IcbmConstants.TERMINAL_STREAM_LOOKAHEAD_TICKS
@@ -688,7 +720,8 @@ public final class IncomingWarheadEntity extends Entity {
             elapsed,
             flightTicks,
             clusterIndex,
-            clusterCount
+            clusterCount,
+            inheritedVelocity
         );
         Vec3 lookahead = WarheadTrajectory.position(
             startPosition,
@@ -696,33 +729,12 @@ public final class IncomingWarheadEntity extends Entity {
             future,
             flightTicks,
             clusterIndex,
-            clusterCount
+            clusterCount,
+            inheritedVelocity
         );
 
-        IcbmChunkTicketRegistry.addSegmentWindow(
-            desired,
-            current,
-            lookahead,
-            IcbmConstants.TERMINAL_STREAM_RADIUS,
-            IcbmConstants.TERMINAL_STREAM_SAMPLE_SPACING_BLOCKS
-        );
-
-        if (flightTicks - elapsed
-            <= IcbmConstants.TERMINAL_TARGET_LEAD_TICKS) {
-            IcbmChunkTicketRegistry.addWindow(
-                desired,
-                IcbmChunkTicketRegistry.chunk(intendedTarget),
-                IcbmConstants.TERMINAL_TARGET_SIMULATION_CHUNK_RADIUS
-            );
-        }
-
-        if (desired.size() > IcbmConstants.MAX_TERMINAL_STREAM_CHUNKS) {
-            throw new IllegalStateException(
-                "Terminal rolling window exceeded bound: " + desired.size()
-            );
-        }
-
-        return Set.copyOf(desired);
+        return IcbmChunkTicketRegistry.terminalWindow(current, lookahead, intendedTarget,
+            flightTicks - elapsed <= IcbmConstants.TERMINAL_TARGET_LEAD_TICKS);
     }
 
     private boolean prepareStreamingWindow(

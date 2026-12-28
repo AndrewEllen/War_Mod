@@ -10,10 +10,12 @@ import net.minecraft.resources.Identifier;
 
 public final class AcousticSounds {
 	public static final Identifier LARGE_EXPLOSION_ID = id("large_explosion");
+	public static final Identifier NUCLEAR_EXPLOSION_ID = id("nuclear_explosion");
 	public static final Identifier ICBM_ENGINE_RUMBLE_ID = id("icbm_engine_rumble");
 	public static final Identifier TERMINAL_DESCENT_RUSH_ID = id("terminal_descent_rush");
 	public static final Identifier TERMINAL_SONIC_BOOM_ID = id("terminal_sonic_boom");
 	public static final Identifier WARHEAD_IMPACT_THUD_ID = id("warhead_impact_thud");
+	public static final Identifier NUCLEAR_IMPACT_THUD_ID = id("nuclear_impact_thud");
 	public static final Identifier TACTICAL_HE_EXPLOSION_ID = id("tactical_he_explosion");
 	public static final Identifier ARTILLERY_FIRE_ID = id("artillery_fire");
 	public static final Identifier PISTOL_FIRE_ID = id("pistol_fire");
@@ -39,6 +41,14 @@ public final class AcousticSounds {
 			ModSoundEvents.PROTOTYPE_EXPLOSION_FAR_ID,
 			ModSoundEvents.PROTOTYPE_EXPLOSION_EXTREME_ID,
 			new double[]{0, 90, 210, 300, 1536},
+			new float[]{1.15F, 1.20F, 1.35F, 1.55F}, .008, true,
+			AcousticResponseProfile.EXPLOSION);
+		register(NUCLEAR_EXPLOSION_ID,
+			ModSoundEvents.PROTOTYPE_EXPLOSION_NEAR_ID,
+			ModSoundEvents.PROTOTYPE_EXPLOSION_MEDIUM_ID,
+			ModSoundEvents.PROTOTYPE_EXPLOSION_FAR_ID,
+			ModSoundEvents.PROTOTYPE_EXPLOSION_EXTREME_ID,
+			new double[]{0, 90, 210, 300, 3000},
 			new float[]{1.15F, 1.20F, 1.35F, 1.55F}, .008, true,
 			AcousticResponseProfile.EXPLOSION);
 		register(ICBM_ENGINE_RUMBLE_ID,
@@ -81,6 +91,14 @@ public final class AcousticSounds {
 			new double[]{0, 65, 145, 220, 480},
 			new float[]{.72F, .58F, .38F, .20F}, .018, true,
 			AcousticResponseProfile.EXPLOSION);
+		register(NUCLEAR_IMPACT_THUD_ID,
+			ModSoundEvents.IMPACT_THUD_NEAR_ID,
+			ModSoundEvents.IMPACT_THUD_MEDIUM_ID,
+			ModSoundEvents.IMPACT_THUD_FAR_ID,
+			ModSoundEvents.IMPACT_THUD_EXTREME_ID,
+			new double[]{0, 120, 300, 700, 3000},
+			new float[]{.85F, .95F, 1.05F, 1.15F}, .008, false,
+			AcousticResponseProfile.STANDARD);
 		register(ARTILLERY_FIRE_ID,
 			ModSoundEvents.PROTOTYPE_EXPLOSION_NEAR_ID,
 			ModSoundEvents.PROTOTYPE_EXPLOSION_MEDIUM_ID,
@@ -154,7 +172,18 @@ public final class AcousticSounds {
 				ranges[2], ranges[3], volumes[2], 1),
 			new AcousticDistanceSound(AcousticDistanceProfile.EXTREME, extreme,
 				ranges[3], ranges[4], volumes[3], 1)),
-			343.0, ranges[ranges.length - 1], minimumGain, echoes, responseProfile));
+			propagationSpeed(definition), ranges[ranges.length - 1], minimumGain, echoes, responseProfile));
+	}
+
+	public static double propagationSpeed(final Identifier definition) {
+		double blastSpeed = com.andye.warmod.warhead.WarheadVisualMath
+			.BLAST_PROPAGATION_SPEED_BLOCKS_PER_SECOND;
+		if (NUCLEAR_EXPLOSION_ID.equals(definition) || NUCLEAR_IMPACT_THUD_ID.equals(definition)) return blastSpeed
+			* com.andye.warmod.warhead.WarheadVisualMath.NUCLEAR_TIME_SCALE;
+		if (LARGE_EXPLOSION_ID.equals(definition) || TACTICAL_HE_EXPLOSION_ID.equals(definition)
+			|| WARHEAD_IMPACT_THUD_ID.equals(definition))
+			return blastSpeed;
+		return 343.0;
 	}
 
 	private static Identifier id(final String path) {

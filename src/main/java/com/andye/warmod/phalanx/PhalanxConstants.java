@@ -31,10 +31,10 @@ public final class PhalanxConstants {
     public static final double BULLET_SPEED_BLOCKS_PER_TICK = 12.0;
     public static final double BULLET_GRAVITY_PER_TICK_SQUARED = 0.015;
 
-    public static final double BASE_SPREAD_DEGREES = 1.0;
-    public static final double MAX_SPREAD_DEGREES = 5.0;
-    public static final double BLOOM_PER_SHOT_DEGREES = 0.22;
-    public static final double BLOOM_RECOVERY_DEGREES_PER_TICK = 0.10;
+    public static final double BASE_SPREAD_DEGREES = 0.34;
+    public static final double MAX_SPREAD_DEGREES = 1.45;
+    public static final double BLOOM_PER_SHOT_DEGREES = 0.10;
+    public static final double BLOOM_RECOVERY_DEGREES_PER_TICK = 0.04;
 
     public static final float INTERCEPTION_EXPLOSION_STRENGTH = 3.0F;
     public static final double INTERCEPTION_CHAIN_RADIUS_BLOCKS = 10.0;

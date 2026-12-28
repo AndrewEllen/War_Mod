@@ -192,12 +192,11 @@ public final class AntiAirFlightController {
             return;
         }
 
-        if (
-            phase == AntiAirFlightPhase.SELF_DESTRUCT
-            && now - selfDestructStart
-                >= AntiAirConstants
-                    .MK_II_SELF_DESTRUCT_DELAY_TICKS
-        ) {
+        if (phase == AntiAirFlightPhase.SELF_DESTRUCT) {
+            // A missed Mk II still drifts during the short fuse delay.
+            currentVelocity = AntiAirFallbackTrajectory.nextVelocity(currentVelocity);
+            currentPosition = AntiAirFallbackTrajectory.nextPosition(currentPosition, currentVelocity);
+            if (now - selfDestructStart < AntiAirConstants.MK_II_SELF_DESTRUCT_DELAY_TICKS) return;
             detonate(
                 level,
                 currentPosition,
@@ -769,6 +768,8 @@ public final class AntiAirFlightController {
         selfDestructStart =
             level.getGameTime();
 
+        RadarTrackingService.updateInterceptorFallback(level, plan.interceptorId(),
+            new RadarInterceptorFallbackSnapshot(selfDestructStart, currentPosition, currentVelocity));
         RadarTrackingService.updateInterceptorPhase(
             level,
             plan.interceptorId(),
@@ -777,10 +778,10 @@ public final class AntiAirFlightController {
 
         AntiAirNetworking.send(
             level,
-            ClientboundAntiAirPhasePayload.normal(
+            new ClientboundAntiAirPhasePayload(
                 plan.interceptorId(),
                 phase,
-                selfDestructStart
+                selfDestructStart, currentPosition, currentVelocity
             )
         );
     }

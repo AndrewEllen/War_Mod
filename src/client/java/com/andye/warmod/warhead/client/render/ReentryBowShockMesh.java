@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead.client.render;
 
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import com.andye.warmod.warhead.WarheadVisualMath;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -79,7 +80,7 @@ public final class ReentryBowShockMesh {
 		int alpha = Mth.clamp((int)(255.0 * alphaScale * heat * shimmer * vertex.alpha), 0, 255);
 		float length = Math.max(0.001F, Mth.sqrt(vertex.x * vertex.x + vertex.z * vertex.z));
 		buffer.addVertex(pose, vertex.x, vertex.y, vertex.z).setColor(red, green, blue, alpha)
-			.setUv(u, v).setOverlay(0).setLight(0xF000F0).setNormal(pose, vertex.x / length, 0.28F, vertex.z / length);
+			.setUv(u, v).setOverlay(OverlayTexture.NO_OVERLAY).setLight(0xF000F0).setNormal(pose, vertex.x / length, 0.28F, vertex.z / length);
 	}
 
 	private record VertexData(float x, float y, float z, float alpha, float temperature) { }

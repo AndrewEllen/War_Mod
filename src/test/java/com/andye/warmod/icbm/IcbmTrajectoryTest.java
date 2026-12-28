@@ -5,11 +5,49 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.andye.warmod.silo.MissileSiloConstants;
 import com.andye.warmod.warhead.WarheadPayloadType;
+import com.andye.warmod.warhead.WarheadTrajectory;
 import java.util.UUID;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 
 final class IcbmTrajectoryTest {
+    @Test
+    void ridgeFlightKeepsItsVelocityAcrossTheTerminalHandoff() {
+        Vec3 launch = new Vec3(-4850, 66, 1790);
+        Vec3 target = new Vec3(-1277, 112, 1391);
+        Vec3 start = target.add(new Vec3(launch.x - target.x, 0, launch.z - target.z)
+            .normalize().scale(128)).add(0, 480, 0);
+        Vec3 burnout = launch.add(0, 640, 0);
+        int coast = IcbmTrajectory.requiredCoastTicks(burnout, start);
+        var plan = new IcbmFlightPlan(UUID.randomUUID(), UUID.randomUUID(), launch,
+            burnout, start, target, 0L, 20, 200, coast, 7L, WarheadPayloadType.NUCLEAR);
+        assertTrue(IcbmTrajectory.apexY(plan) > 2100.0);
+        Vec3 incoming = IcbmTrajectory.velocity(plan, plan.separationTick());
+        for (int count : new int[] {1, 4}) {
+            Vec3 end = count == 1 ? target : target.add(60, 0, 25);
+            int ticks = WarheadTrajectory.terminalFlightTicks(start, end, incoming);
+            assertVecEquals(incoming, WarheadTrajectory.velocity(start, end, 0, ticks, 0, count, incoming));
+            assertVecEquals(start, WarheadTrajectory.position(start, end, 0, ticks, 0, count, incoming));
+            assertVecEquals(end, WarheadTrajectory.position(start, end, ticks, ticks, 0, count, incoming));
+            Vec3 previous = incoming;
+            int soundCrossings = 0;
+            double soundSpeed = com.andye.warmod.warhead.WarheadVisualMath.AIR_SHOCKWAVE_SPEED_BLOCKS_PER_TICK;
+            for (int i = 0; i < ticks; ++i) {
+                Vec3 current = WarheadTrajectory.velocity(start, end, i + 1, ticks, 0, count, incoming);
+                assertTrue(current.y < previous.y && current.length() > previous.length());
+                if (previous.length() < soundSpeed && current.length() >= soundSpeed) soundCrossings++;
+                previous = current;
+                Vec3 delta = WarheadTrajectory.position(start, end, i + 1, ticks, 0, count, incoming)
+                    .subtract(WarheadTrajectory.position(start, end, i, ticks, 0, count, incoming));
+                assertTrue(delta.y < 0 && delta.length() > 0.7 * incoming.length());
+                assertTrue(delta.distanceTo(WarheadTrajectory.velocity(start, end, i + 0.5, ticks,
+                    0, count, incoming)) < 0.012);
+            }
+            assertEquals(1, soundCrossings);
+            assertTrue(previous.length() > 1.5 * incoming.length());
+        }
+    }
+
     @Test
     void boostRemainsVerticalUntilOneHundredFiftyBlocksAboveOceanOrLaunch() {
         IcbmFlightPlan plan = plan(new Vec3(0.0, 20.0, 0.0),
@@ -62,7 +100,7 @@ final class IcbmTrajectoryTest {
     @Test
     void longRangeRouteNeverTurnsBackAndHasOneHighBallisticApex() {
         double[] distances = {10_000.0, 50_000.0, 99_900.0};
-        int[] coastDurations = {359, 2025, 4096};
+        int[] coastDurations = {850, 4200, 8400};
         for (int route = 0; route < distances.length; route++) {
             assertLongRangeRoute(distances[route], coastDurations[route]);
         }
@@ -170,7 +208,7 @@ final class IcbmTrajectoryTest {
         final Vec3 separation, final int coastTicks) {
         return new IcbmFlightPlan(UUID.randomUUID(), UUID.randomUUID(), launch, burnout,
             separation, new Vec3(separation.x + 64.0, 64.0, separation.z), 0L,
-            IcbmConstants.IGNITION_TICKS, IcbmConstants.BOOST_TICKS, coastTicks, 7L,
+            IcbmConstants.IGNITION_TICKS, IcbmConstants.BOOST_TICKS, Math.max(coastTicks, IcbmTrajectory.requiredCoastTicks(burnout, separation)), 7L,
             WarheadPayloadType.CONVENTIONAL);
     }
 

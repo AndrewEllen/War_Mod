@@ -233,7 +233,8 @@ public final class RadarTrackingService {
                 entity.radarRootTrackId(),
                 entity.clusterIndex(),
                 entity.clusterCount(),
-                entity.affiliation()
+                entity.affiliation(),
+                entity.inheritedVelocity()
             ),
             visibleTrackId
         );
@@ -612,7 +613,8 @@ public final class RadarTrackingService {
                     elapsed,
                     track.terminalFlightTicks,
                     clusterIndex,
-                    clusterCount
+                    clusterCount,
+                    terminal == null ? Vec3.ZERO : terminal.inheritedVelocity()
                 );
                 velocity = WarheadTrajectory.velocity(
                     track.terminalStartPosition,
@@ -620,7 +622,8 @@ public final class RadarTrackingService {
                     elapsed,
                     track.terminalFlightTicks,
                     clusterIndex,
-                    clusterCount
+                    clusterCount,
+                    terminal == null ? Vec3.ZERO : terminal.inheritedVelocity()
                 );
                 target = track.terminalTargetPosition;
             } else if (track.carrierFlightPlan != null) {
@@ -758,7 +761,8 @@ public final class RadarTrackingService {
                 launch.launchGameTime(),
                 launch.flightTicks(),
                 launch.visualSeed(),
-                launch.payloadType()
+                launch.payloadType(),
+                launch.inheritedVelocity()
             )
         );
         state.terminalToTrack.put(launch.warheadId(), track.trackId);

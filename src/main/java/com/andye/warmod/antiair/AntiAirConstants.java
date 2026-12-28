@@ -1,8 +1,8 @@
 package com.andye.warmod.antiair;
 
 public final class AntiAirConstants {
-    public static final double DEFENDED_TRAJECTORY_RADIUS_BLOCKS = 500.0;
-    public static final double MAX_POWERED_INTERCEPT_ARC_BLOCKS = 500.0;
+    public static final double DEFENDED_TRAJECTORY_RADIUS_BLOCKS = 1200.0;
+    public static final double MAX_POWERED_INTERCEPT_ARC_BLOCKS = 1600.0;
 
     public static final double INTERCEPT_FUSE_RADIUS_BLOCKS = 10.0;
     public static final double INTERCEPT_FUSE_RADIUS_SQUARED =
@@ -10,14 +10,9 @@ public final class AntiAirConstants {
 
     public static final double MAXIMUM_INTERCEPTOR_SPEED_BLOCKS_PER_TICK = 6.0;
 
-    /**
-     * Maximum powered-route time after burnout.
-     *
-     * Ignition and boost take another 65 ticks, so an automatically selected
-     * interceptor cannot remain in powered flight for more than 225 total
-     * ticks from launch.
-     */
-    public static final int MAXIMUM_POWERED_INTERCEPT_TICKS = 160;
+    // Bounds the route search and flight, in addition to the unchanged
+    // ignition and the straight 150-block silo clearance phase.
+    public static final int MAXIMUM_POWERED_INTERCEPT_TICKS = 340;
 
     public static final double DEBUG_NO_TARGET_CEILING_Y = 1000.0;
 

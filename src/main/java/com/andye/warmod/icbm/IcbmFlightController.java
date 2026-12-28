@@ -43,8 +43,7 @@ public final class IcbmFlightController {
     public void cancel(ServerLevel level){if(completed)return;IcbmVisualNetworking.sendRemove(level,activeFlightPlan.missileId(),activeFlightPlan.ownerPlayerId(),activeFlightPlan.launchPosition(),activeFlightPlan.intendedTarget());cancelPreparation(level,CancellationReason.EXPLICIT);complete(level);}
     private void separate(final ServerLevel level, final long elapsed) {
         separated = true;
-        Vec3 velocity = IcbmTrajectory.velocity(activeFlightPlan,
-            activeFlightPlan.separationTick());
+        Vec3 velocity = activeFlightPlan.terminalVelocity();
         var strategic = StrategicMissilePayloadRegistry.get(activeFlightPlan.missileId(),
             activeFlightPlan.payloadType());
         java.util.List<WarheadLaunchService.LaunchResult> terminals =
@@ -53,13 +52,13 @@ public final class IcbmFlightController {
                     activeFlightPlan.ownerPlayerId(),
                     activeFlightPlan.affiliation(),
                     activeFlightPlan.separationPosition(), activeFlightPlan.intendedTarget(),
-                    activeFlightPlan.visualSeed(), activeFlightPlan.payloadType(),
+                    velocity, activeFlightPlan.visualSeed(), activeFlightPlan.payloadType(),
                     activeFlightPlan.missileId())
                 : WarheadLaunchService.launchFromCarrier(level,
                     activeFlightPlan.ownerPlayerId(),
                     activeFlightPlan.affiliation(),
                     activeFlightPlan.separationPosition(), activeFlightPlan.intendedTarget(),
-                    activeFlightPlan.visualSeed(), activeFlightPlan.payloadType(),
+                    velocity, activeFlightPlan.visualSeed(), activeFlightPlan.payloadType(),
                     activeFlightPlan.missileId()).map(java.util.List::of)
                     .orElseGet(java.util.List::of);
         if (terminals.isEmpty()) {

@@ -18,6 +18,17 @@ public final class IrisShaderState {
     private static boolean warned;
     private static Object irisApi;
     private static Method shaderPackInUse;
+    private static Method packName;
+
+    static boolean hasBlastMaterials() {
+        if (packName == null) return false;
+        try {
+            return "WarMod-Photon.zip".equals(packName.invoke(null));
+        } catch (ReflectiveOperationException | LinkageError ex) {
+            packName = null;
+            return false;
+        }
+    }
 
     private IrisShaderState() { }
 
@@ -40,6 +51,11 @@ public final class IrisShaderState {
                 IrisShaderState.class.getClassLoader());
             irisApi = irisApiClass.getMethod("getInstance").invoke(null);
             shaderPackInUse = irisApiClass.getMethod("isShaderPackInUse");
+            try {
+                packName = Class.forName("net.irisshaders.iris.Iris").getMethod("getCurrentPackName");
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+                // The public Iris API alone suffices for ordinary shader packs.
+            }
             return irisApi != null;
         } catch (ReflectiveOperationException | LinkageError exception) {
             irisApi = null;

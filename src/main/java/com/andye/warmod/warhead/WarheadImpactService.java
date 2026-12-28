@@ -102,6 +102,16 @@ public final class WarheadImpactService {
 			);
 		}
 
+		// Queue the initial surface update alongside the flash, before
+		// the cost of blast work can separate their packets by a frame.
+		FlashIgnition flash = new FlashIgnition();
+		if (yield.nuclear()) {
+			WarheadPreparationCoordinator.collectNearbyFlash(level, id, event.impactPosition(),
+				yield, seed, customFire, flash);
+			if (!flash.finished()) flash.advance(level, event.impactPosition(),
+				NuclearTerrainProfile.forYield(yield).horizontalRadius(), seed, 0, System.nanoTime() + 1_500_000L);
+		}
+
 		long visualPacketStarted = WarModPerformanceDiagnostics.begin();
 		ClientboundWarheadImpactPayload visualPayload = event.visualPayload(ambientWind);
 		WarModPerformanceDiagnostics.record(
@@ -111,28 +121,29 @@ public final class WarheadImpactService {
 			event.impactPosition(), customFire, yield.nuclear());
 		if (yield.nuclear()) WarheadLifecycleDiagnostics.visualImpact(level, id);
 
+		double airReach = WarheadVisualMath.airReach(yield.nuclear(), yield.visualScale());
 		float thudVolume = Mth.clamp(0.50F + yield.visualScale() * 0.09F, 0.55F, 1.15F);
 		AcousticEngine.playSoundAtTime(
 			level,
 			event.impactPosition(),
-			AcousticSounds.WARHEAD_IMPACT_THUD_ID,
+			yield.nuclear() ? AcousticSounds.NUCLEAR_IMPACT_THUD_ID : AcousticSounds.WARHEAD_IMPACT_THUD_ID,
 			SoundSource.BLOCKS,
 			thudVolume,
 			Mth.clamp(1.08F - yield.visualScale() * 0.035F, 0.78F, 1.10F),
 			event.impactServerTick(), event.acousticEventId("impact_thud"),
-			event.seed() ^ 0x494D504143545448L
+			event.seed() ^ 0x494D504143545448L, airReach
 		);
 		AcousticEngine.playSoundAtTime(
 			level,
 			event.impactPosition(),
 			yield == WarheadYield.HIGH_EXPLOSIVE
 				? AcousticSounds.TACTICAL_HE_EXPLOSION_ID
-				: AcousticSounds.LARGE_EXPLOSION_ID,
+				: yield.nuclear() ? AcousticSounds.NUCLEAR_EXPLOSION_ID : AcousticSounds.LARGE_EXPLOSION_ID,
 			SoundSource.BLOCKS,
 			yield.acousticVolume(),
 			yield.acousticPitch(), event.impactServerTick(),
 			event.acousticEventId("main_explosion"),
-			event.seed() ^ 0x4D41494E5F424F4FL
+			event.seed() ^ WarheadImpactEvent.MAIN_SOUND_SALT, airReach
 		);
 
 		/* Physical impact is authoritative now. Terrain preparation is deliberately
@@ -147,13 +158,12 @@ public final class WarheadImpactService {
 				event.impactPosition(), yield, seed);
 			WarheadPreImpactPreparationManager.invalidateAround(level, id,
 				event.impactPosition(), yield,
-				WarheadFootprintCalculator.calculate(yield.payloadType(), yield,
-					event.impactPosition()).maximumMutationRadius());
+				NuclearTerrainProfile.forYield(yield).maximumMutationRadius());
 			ConsumedPreparedImpact sealed = WarheadPreparationCoordinator.sealImpact(
 				level, radarRootTrackId, id, radarRootTrackId,
 				event.impactPosition(), yield, seed, customFire);
 			boolean commitStarted = sealed != null && WarheadPreparedCommitManager.begin(level,
-				sealed.preparationId(), sealed.plan(), owner, yield, seed, customFire);
+				sealed.preparationId(), sealed.plan(), owner, yield, seed, customFire, false, flash);
 			if (!commitStarted && !WarheadPreparedCommitManager.active(level, id)) {
 				WarMod.LOGGER.error("Could not begin detached prepared terrain commit for {}; "
 					+ "starting the complete bounded live compiler", id);
@@ -247,6 +257,7 @@ public final class WarheadImpactService {
 		for (RankedDestroyedBlock entry : ranked) available.put(entry.block().position().asLong(), entry.block());
 
 		List<ClientboundWarheadDebrisPayload.Entry> entries = new ArrayList<>();
+		BlastEjectionProfile ejecta = BlastEjectionProfile.create(seed, yield.visualScale(), yield.nuclear());
 		int consumedBlocks = 0;
 		for (int rootIndex = 0; rootIndex < ranked.size() && consumedBlocks < blockBudget && entries.size() < 320; rootIndex++) {
 			WarheadExplosionDropContext.DestroyedBlock rankedRoot = ranked.get(rootIndex).block();
@@ -298,6 +309,13 @@ public final class WarheadImpactService {
 			double vertical = random.nextDouble(large ? 1.28 : 0.82, large ? 2.72 : 1.92)
 				* (0.82 + 0.18 * massFactor)
 				+ (1.0 - normalized) * (yield.nuclear() ? 1.05 : 0.58);
+			// The same fractured sector drives the visible dirt fan. Keep
+			// a little scatter even on the sheltered side of the crater.
+			double drive = ejecta.drive(outward.x, outward.z);
+			double elevation = ejecta.elevation(outward.x, outward.z);
+			double lift = 0.71 + 0.54 * elevation;
+			horizontal *= drive * (1.65 - 0.64 * elevation);
+			vertical *= (0.72 + 0.28 * drive) * lift;
 			Vec3 velocity = outward.scale(horizontal)
 				.add(sideways.scale(random.nextDouble(-0.20, 0.20)))
 				.add(0.0, Math.min(yield.nuclear() ? 4.35 : 3.05, vertical * yield.debrisVelocityScale()), 0.0);

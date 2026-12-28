@@ -1,5 +1,10 @@
 package com.andye.warmod.fire;
 
+import com.andye.warmod.WarMod;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
 import com.andye.warmod.diagnostics.WarModPerformanceDiagnostics;
 import com.andye.warmod.fire.FireSurfaceAnchor.SurfaceKey;
 import com.andye.warmod.fire.network.FireNetworking;
@@ -48,6 +53,9 @@ import net.minecraft.world.phys.Vec3;
  * no vanilla fire blocks or Minecraft Particle instances are used.
  */
 public final class FireSimulationManager {
+    private static final ExecutorService SNAPSHOT_WORKER = Executors.newSingleThreadExecutor(
+        Thread.ofPlatform().daemon().name("War Mod fire aggregation").factory());
+    private static final int ASYNC_PATCH_THRESHOLD = 512;
     private static final int MAX_ACTIVE_PATCHES = 12_288;
     private static final int MAX_TOTAL_PATCHES = 65_536;
     private static final int MAX_PATCH_UPDATES_PER_TICK = 1_536;
@@ -58,7 +66,10 @@ public final class FireSimulationManager {
     private static final int MAX_NEW_IGNITIONS_PER_TICK = 256;
     private static final int MAX_PREHEAT_SURFACES = 24_576;
     private static final int MAX_WET_POSITIONS = 8_192;
-	private static final int MAX_EMBERS = 768;
+    private static final int MAX_EMBERS = 256;
+    private static final int MAX_EMBER_STEPS_PER_TICK = 512;
+    private static final int EMBER_WIND_SAMPLE_TICKS = 4;
+    private static final long EMBER_TICK_BUDGET_NANOS = 1_250_000L;
     private static final int NUCLEAR_DYING_EVICTION_BATCH = 128;
     private static final int NUCLEAR_HEALTHY_EVICTION_BATCH = 128;
     /* Analytical client particles remain continuous between authoritative states;
@@ -67,7 +78,6 @@ public final class FireSimulationManager {
     private static final int NETWORK_INTERVAL_TICKS = 20;
     private static final int EMBER_NETWORK_INTERVAL_TICKS = NETWORK_INTERVAL_TICKS;
     private static final int MAX_WET_POSITIONS_PER_JET = 512;
-    private static final int MAX_EMBER_COLLISION_STEPS = 12;
 	/* This is the showcase fire budget: enough headroom for crown fires to climb
 	 * and throw firebrands while still leaving the rest of the server tick intact. */
     private static final long FIRE_TICK_BUDGET_NANOS = 14_000_000L;
@@ -81,7 +91,8 @@ public final class FireSimulationManager {
 	private static final int MAX_DECAY_ENTRIES_PER_TICK = 256;
     private static final int MAX_SURFACE_COOLDOWNS = 16_384;
     private static final int FIRE_DAMAGE_INTERVAL_TICKS = 6;
-    private static final int VENTILATION_CACHE_TICKS = 120;
+    private static final int VENTILATION_CACHE_TICKS = 22;
+    private static final int MAX_VENTILATION_CACHE_ENTRIES = 8_192;
     private static final int MAX_PLACEMENT_PROBES = 8_192;
     private static final Direction[] DIRECTIONS = Direction.values();
     private static final int[][] SURFACE_OFFSETS = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
@@ -95,6 +106,9 @@ public final class FireSimulationManager {
 
     public static synchronized void registerLifecycle() {
         if (registered) return;
+        ServerLifecycleEvents.SERVER_STARTING.register(server -> FireFuelProfile.resetProfiles());
+        ServerLifecycleEvents.END_DATA_PACK_RELOAD.register((server, resources, success) ->
+            FireFuelProfile.resetProfiles());
         ServerTickEvents.END_LEVEL_TICK.register(FireSimulationManager::tick);
         ServerLevelEvents.LOAD.register((server, level) -> restore(level));
         ServerLevelEvents.UNLOAD.register((server, level) -> {
@@ -138,7 +152,7 @@ public final class FireSimulationManager {
 
     private static int igniteSurface(final ServerLevel level,
         final FireSurfaceAnchor primary, final FireDebugConfig config, final long seed,
-        final boolean prioritizeAtCapacity, final boolean unrestrictedEvictions) {
+        final boolean prioritizeAtCapacity, final boolean nuclearIgnition) {
         if (level == null || primary == null || config == null) return 0;
         LevelState state = LEVELS.computeIfAbsent(level, ignored -> new LevelState());
         if (!validSurface(level, primary, true)) return 0;
@@ -148,7 +162,7 @@ public final class FireSimulationManager {
         long rootExpiryTick = FireLifecyclePolicy.newRootExpiry(now);
         int maximum = Math.min(384, config.size() == 1 ? 1
             : 1 + config.size() * config.size() * 2);
-        if (prioritizeAtCapacity && !unrestrictedEvictions
+        if (prioritizeAtCapacity && !nuclearIgnition
             && state.activePatchCount + maximum > MAX_ACTIVE_PATCHES
             && state.lastPriorityEvictionTick != now) {
             // Reserve the requested brush stroke in one bounded scan, instead
@@ -161,7 +175,7 @@ public final class FireSimulationManager {
         if (!state.surfaceIndex.containsKey(primary.key())
             && state.activePatchCount >= MAX_ACTIVE_PATCHES) {
             if (!prioritizeAtCapacity) return 0;
-            if (unrestrictedEvictions) {
+            if (nuclearIgnition) {
                 if (!evictNuclearBatch(state, now)) return 0;
             } else {
                 if (state.lastPriorityEvictionTick == now
@@ -170,7 +184,7 @@ public final class FireSimulationManager {
             }
         }
         int placed = igniteInternal(level, state, primary, config.intensity(), seed,
-            true, true, rootExpiryTick, true) ? 1 : 0;
+            true, true, rootExpiryTick, true, nuclearIgnition) ? 1 : 0;
         if (config.size() <= 1 || placed == 0) return placed;
 
         double faceRadius = Math.min(0.82, 0.18 + (config.size() - 1) * 0.18);
@@ -182,7 +196,7 @@ public final class FireSimulationManager {
                     || anchor.position().distanceTo(primary.position()) > faceRadius) continue;
                 if (igniteInternal(level, state, anchor, config.intensity(),
                     mix(seed ^ u * 31L ^ v * 131L), true, true,
-                    rootExpiryTick, true)) placed++;
+                    rootExpiryTick, true, false)) placed++;
             }
         }
 
@@ -232,7 +246,7 @@ public final class FireSimulationManager {
                 / Math.max(0.1, radius + 0.35), 0.0, 1.0);
             float intensity = config.intensity() * (0.52F + falloff * 0.48F);
             if (igniteInternal(level, state, candidate.anchor(), intensity,
-                candidate.rank(), true, true, rootExpiryTick, true)) placed++;
+                candidate.rank(), true, true, rootExpiryTick, true, false)) placed++;
         }
         return placed;
     }
@@ -333,6 +347,7 @@ public final class FireSimulationManager {
             return;
         }
         long now = level.getGameTime();
+        publishSnapshot(level, state, now);
         boolean hadPatches = state.activePatchCount > 0;
         boolean hadEmbers = !state.embers.isEmpty();
         boolean hasViewers = !PlayerLookup.level(level).isEmpty();
@@ -412,7 +427,7 @@ public final class FireSimulationManager {
         if (now % 10L == 0L && !state.patches.isEmpty()) playCrackle(level, state, now);
         if (state.patches.isEmpty() && state.wetness.isEmpty()
             && state.preheat.isEmpty() && state.embers.isEmpty()
-            && state.surfaceCooldowns.isEmpty()) {
+            && state.surfaceCooldowns.isEmpty() && state.building == null && !state.patchRefreshPending) {
             checkpoint(level, null);
             LEVELS.remove(level);
         }
@@ -461,6 +476,8 @@ public final class FireSimulationManager {
             || level.getFluidState(host.relative(patch.anchor.face())).is(FluidTags.WATER);
         float wetness = state.wetness.getOrDefault(host.asLong(), 0.0F);
         double blowout = FireWindEngine.blowoutAt(level, patch.anchor.position());
+        if (blowout > 0.65)
+            blowout *= ventilationFactor(level, state, host.relative(patch.anchor.face()), now);
         if (blowout > 0.65 && !patch.surfaceBurnLocked) {
             patch.heat = Math.max(0.0F, patch.heat - (float)(blowout * elapsed * 0.055));
             if (patch.heat < 0.18F) {
@@ -469,8 +486,9 @@ public final class FireSimulationManager {
                 if (patch.surfaceFlame) lockSurfaceBurn(state, patch, now);
             }
         }
-		float clump = clumpFactor(state, patch);
-		float combustionPressure = 0.35F + patch.targetIntensity * patch.targetIntensity * 1.65F
+        boolean hotRock = patch.hotRock() && !profile.flammable();
+        float clump = hotRock ? 0 : clumpFactor(state, patch);
+        float combustionPressure = 0.35F + patch.targetIntensity * patch.targetIntensity * 1.65F
 			+ clump * 0.22F;
         if (water) {
             addWetness(state, host.asLong(), 1.5F, true, now);
@@ -532,15 +550,16 @@ public final class FireSimulationManager {
                 }
             }
             case FLAMING -> {
-                patch.heat += (patch.targetIntensity * profile.heatRelease() - patch.heat)
+                patch.heat += (patch.targetIntensity
+                    * (hotRock ? 0.91F : profile.heatRelease()) - patch.heat)
                     * Math.min(1.0F, elapsed * 0.026F);
                 patch.coverage = Math.min(1.0F, patch.coverage + elapsed * 0.0032F);
-                patch.fuel -= elapsed * combustionPressure
+                patch.fuel -= elapsed * (hotRock ? 1.0F : combustionPressure)
 					/ (float) Math.max(160, patch.burnTicks);
                 if (patch.fuel < 0.28F) patch.phase = FirePhase.DECAYING;
             }
             case DECAYING -> {
-				patch.fuel -= elapsed * combustionPressure
+				patch.fuel -= elapsed * (hotRock ? 1.0F : combustionPressure)
 					/ (float) Math.max(140, patch.burnTicks);
                 patch.heat -= elapsed * 0.0018F;
                 patch.coverage = Math.max(0.20F, patch.coverage - elapsed * 0.0014F);
@@ -584,7 +603,9 @@ public final class FireSimulationManager {
         }
 
         long hostKey = patch.anchor.host().asLong();
-        if (!patch.surfaceBurnLocked
+        // Keep damage and wetness, skip neighbour searches and simulated
+        // embers on barren rock. Actual wood still spreads and consumes fuel.
+        if (!hotRock && !patch.surfaceBurnLocked
             && (patch.phase == FirePhase.GROWING || patch.phase == FirePhase.FLAMING)
             && patch.heat > 0.075F && now >= patch.nextTransferTick
             && now >= state.nextHostTransferTick.getOrDefault(hostKey, 0L)
@@ -601,7 +622,7 @@ public final class FireSimulationManager {
             state.nextHostDamageTick.put(hostKey, now + FIRE_DAMAGE_INTERVAL_TICKS);
             damageEntities(level, patch);
         }
-        if (!patch.surfaceBurnLocked
+        if (!hotRock && !patch.surfaceBurnLocked
             && (patch.phase == FirePhase.FLAMING || patch.phase == FirePhase.GROWING)
             && patch.heat > 0.22F && patch.coverage > 0.28F
             && state.embers.size() < MAX_EMBERS
@@ -621,7 +642,7 @@ public final class FireSimulationManager {
         final Patch source, final FireFuelProfile sourceProfile, final long now) {
         Vec3 origin = source.anchor.position();
         Vec3 wind = FireWindEngine.windAt(level, origin).scale(
-            ventilationFactor(level, state, source.anchor.host(), now));
+            ventilationFactor(level, state, source.anchor.host().relative(source.anchor.face()), now));
         double horizontalWind = Math.sqrt(wind.x * wind.x + wind.z * wind.z);
         Vec3 windDirection = horizontalWind > 1.0E-5
             ? new Vec3(wind.x / horizontalWind, 0.0, wind.z / horizontalWind) : Vec3.ZERO;
@@ -688,7 +709,11 @@ public final class FireSimulationManager {
             || state.wetness.getOrDefault(candidate.asLong(), 0.0F) > 0.35F) return;
         Direction face = bestExposedFace(level, candidate, origin);
         if (face == null) return;
-        FireSurfaceAnchor target = FireSurfaceAnchor.center(candidate, face);
+        FireSurfaceAnchor target = FireSurfaceAnchor.contact(candidate, face, origin);
+        // A small patch can conduct across its own edge. It cannot skip
+        // across the unburned part of its host to the opposite neighbour.
+        if (directContact && target.position().distanceToSqr(origin)
+            > Mth.square(0.18 + source.coverage * 0.95)) return;
         /* Touching fuel is conductive/radiative contact, not a long ray. Dense
            crowns otherwise reject their own adjacent leaves as path blockers. */
         if (!directContact && !clearHeatPath(level, origin, target.position())) return;
@@ -802,7 +827,7 @@ public final class FireSimulationManager {
             float intensity = Mth.clamp(0.16F + sourceIntensity * 0.62F, 0.20F, 0.90F);
             if (igniteInternal(level, state, target, intensity,
                 mix(sourceSeed ^ target.host().asLong() ^ now), false, false,
-                inheritedExpiry, false)) {
+                inheritedExpiry, false, false)) {
                 state.newIgnitionsThisTick++;
                 ignitionGate.recordIgnition(targetHost);
                 state.preheat.remove(target.key());
@@ -819,7 +844,7 @@ public final class FireSimulationManager {
     private static boolean igniteInternal(final ServerLevel level, final LevelState state,
         final FireSurfaceAnchor anchor, final float intensity, final long seed,
         final boolean direct, final boolean allowSurfaceFlame,
-        final long rootExpiryTick, final boolean explicitIgnition) {
+        final long rootExpiryTick, final boolean explicitIgnition, final boolean flash) {
         if (!validSurface(level, anchor, allowSurfaceFlame)
             || state.wetness.getOrDefault(anchor.host().asLong(), 0.0F) > 0.40F) return false;
         long now = level.getGameTime();
@@ -864,13 +889,19 @@ public final class FireSimulationManager {
         FireFuelProfile profile = FireFuelProfile.of(level.getBlockState(anchor.host()));
         boolean nonFuelSurface = !profile.flammable();
         boolean surfaceFlame = nonFuelSurface || !profile.consumable();
-        int burnTicks = nonFuelSurface
-            ? 120 + Math.round(intensity * 260.0F) : profile.burnTicks();
+        boolean hotRock = flash && nonFuelSurface;
+        int burnTicks = hotRock ? SurfaceBurnPolicy.hotRockLifetime(mix(seed))
+            : nonFuelSurface ? 120 + Math.round(intensity * 260.0F) : profile.burnTicks();
         long id = state.nextId++;
         Patch patch = new Patch(id, anchor, Mth.clamp(intensity, 0.10F, 1.0F),
             direct ? FirePhase.GROWING : FirePhase.IGNITION,
-            direct ? 0.30F : 0.12F, direct ? 0.14F : 0.055F,
+            flash ? intensity * 0.93F : direct ? 0.30F : 0.12F,
+            flash ? 0.60F + 0.24F * (float)unit(seed) : direct ? 0.14F : 0.055F,
             burnTicks, seed, now, surfaceFlame);
+        if (hotRock) {
+            patch.hardBurnEndTick = now + burnTicks;
+            patch.remainingExternalHeatBudget = 0;
+        }
         patch.rootExpiryTick = rootExpiryTick;
         boolean firstActivePatch = state.activePatchCount == 0;
         state.patches.put(id, patch);
@@ -982,17 +1013,20 @@ public final class FireSimulationManager {
         Direction combustibleContact = null;
         double bestScore = -Double.MAX_VALUE;
         double contactScore = -Double.MAX_VALUE;
-        Vec3 center = Vec3.atCenterOf(host);
-        Vec3 towardSource = source.subtract(center);
+        Vec3 towardSource = source.subtract(Vec3.atCenterOf(host));
+        BlockPos.MutableBlockPos outside = new BlockPos.MutableBlockPos();
         for (Direction face : DIRECTIONS) {
-            BlockPos outside = host.relative(face);
             double score = towardSource.x * face.getStepX() + towardSource.y * face.getStepY()
                 + towardSource.z * face.getStepZ();
-            if (isOpenSurfaceSpace(level, outside)) {
-                if (score > bestScore) { bestScore = score; best = face; }
-            } else if (isLoaded(level, outside) && level.getFluidState(outside).isEmpty()
-                && FireFuelProfile.of(level.getBlockState(outside)).flammable()
-                && score > contactScore) {
+            if (score <= bestScore) continue;
+            outside.setWithOffset(host, face);
+            if (!isLoaded(level, outside)) continue;
+            BlockState neighbor = level.getBlockState(outside);
+            if (!neighbor.getFluidState().isEmpty()) continue;
+            if (neighbor.isAir() || neighbor.getCollisionShape(level, outside).isEmpty()) {
+                bestScore = score;
+                best = face;
+            } else if (best == null && score > contactScore && FireFuelProfile.of(neighbor).flammable()) {
                 contactScore = score;
                 combustibleContact = face;
             }
@@ -1034,30 +1068,27 @@ public final class FireSimulationManager {
         return true;
     }
 
-    /** Opens a bounded group of slots with one O(n log batch) scan, avoiding
-     * one full 4,096-patch scan per nuclear seed. Dying fire is always chosen
-     * first; at most one small healthy batch may be displaced per tick. */
+    /** Prefer dying fire. Once those candidates are exhausted, allow one
+     * healthy batch per tick. A barrage must not rescan the entire world for
+     * every failed ignition or keep resetting the patch queue to its head. */
     private static boolean evictNuclearBatch(final LevelState state, final long now) {
-        int limit = NUCLEAR_DYING_EVICTION_BATCH;
-        boolean dyingOnly = true;
-        PriorityQueue<Patch> selected = lowestPriorityPatches(state, limit, true);
+        if (state.lastHealthyNuclearEvictionTick == now) return false;
+        var selected = lowestPriorityPatches(state, NUCLEAR_DYING_EVICTION_BATCH, true);
         if (selected.isEmpty()) {
-            if (state.lastHealthyNuclearEvictionTick == now) return false;
-            dyingOnly = false;
-            limit = NUCLEAR_HEALTHY_EVICTION_BATCH;
-            selected = lowestPriorityPatches(state, limit, false);
             state.lastHealthyNuclearEvictionTick = now;
+            selected = lowestPriorityPatches(state, NUCLEAR_HEALTHY_EVICTION_BATCH, false);
         }
         if (selected.isEmpty()) return false;
         for (Patch patch : selected) removePatch(state, patch);
-        /* Batched removal otherwise leaves enough stale IDs to consume the
-           entire 256-patch update poll budget on the following ticks. */
-        state.workQueue.clear();
-        for (Patch patch : state.patches.values()) {
-            if (patch.simulationState == FireSimulationState.ACTIVE)
-                state.workQueue.addLast(patch.id);
+        // The simulation skips stale ids. Compact only after enough removals
+        // to amortize the scan, preserving the order of all live patches.
+        if (state.workQueue.size() > MAX_ACTIVE_PATCHES + MAX_PATCH_UPDATES_PER_TICK) {
+            state.workQueue.removeIf(id -> {
+                Patch patch = state.patches.get(id);
+                return patch == null || patch.simulationState != FireSimulationState.ACTIVE;
+            });
         }
-        return dyingOnly || !selected.isEmpty();
+        return true;
     }
 
     private static PriorityQueue<Patch> lowestPriorityPatches(final LevelState state,
@@ -1068,8 +1099,11 @@ public final class FireSimulationManager {
             if (patch.simulationState != FireSimulationState.ACTIVE) continue;
             if (dyingOnly && patch.phase != FirePhase.SMOLDERING
                 && patch.phase != FirePhase.DECAYING) continue;
+            if (selected.size() >= limit) {
+                if (patchPriority(patch) >= patchPriority(selected.peek())) continue;
+                selected.poll();
+            }
             selected.add(patch);
-            if (selected.size() > limit) selected.poll();
         }
         return selected;
     }
@@ -1089,7 +1123,7 @@ public final class FireSimulationManager {
     private static void spawnEmber(final ServerLevel level, final LevelState state,
         final Patch patch, final long now) {
         Vec3 wind = FireWindEngine.windAt(level, patch.anchor.position()).scale(
-            ventilationFactor(level, state, patch.anchor.host(), now));
+            ventilationFactor(level, state, patch.anchor.host().relative(patch.anchor.face()), now));
         long seed = mix(patch.seed ^ now ^ state.embers.size());
         SplittableRandom random = new SplittableRandom(seed);
         Vec3 velocity = new Vec3(wind.x * random.nextDouble(0.90, 1.85)
@@ -1102,55 +1136,69 @@ public final class FireSimulationManager {
     }
 
     private static void tickEmbers(final ServerLevel level, final LevelState state, final long now,
-		final long deadline) {
-		int updates = state.embers.size();
-		for (int index = 0; index < updates; index++) {
-			if ((index & 3) == 0 && System.nanoTime() >= deadline) break;
-			Ember ember = state.embers.removeFirst();
-			if (now - ember.startTick >= ember.lifetime
-				|| FireLifecyclePolicy.expired(ember.rootExpiryTick, now)) continue;
-            if (!isSimulationRelevant(level, BlockPos.containing(ember.position))) continue;
-            double progress = Mth.clamp((now - ember.startTick)
-                / (double) Math.max(1, ember.lifetime), 0.0, 1.0);
-            Vec3 emberWind = FireWindEngine.windAt(level, ember.position).scale(
-				ventilationFactor(level, state, BlockPos.containing(ember.position), now));
-            ember.wind = emberWind;
-            ember.velocity = stepEmberVelocity(ember.velocity, emberWind, ember.seed,
-                ember.startTick, now, progress);
-            Vec3 next = ember.position.add(ember.velocity);
-			if (!advanceEmber(level, state, ember, next, now)) {
-				ember.position = next;
-				state.embers.addLast(ember);
-			}
+        final long deadline) {
+        long started = WarModPerformanceDiagnostics.begin();
+        long emberDeadline = Math.min(deadline, System.nanoTime() + EMBER_TICK_BUDGET_NANOS);
+        int updates = state.embers.size(), steps = 0;
+        for (int index = 0; index < updates && steps < MAX_EMBER_STEPS_PER_TICK; index++) {
+            if (System.nanoTime() >= emberDeadline) break;
+            Ember ember = state.embers.removeFirst();
+            if (now - ember.startTick >= ember.lifetime
+                || now - ember.simulatedTick > 4
+                || FireLifecyclePolicy.expired(ember.rootExpiryTick, now)) continue;
+            if (steps + now - ember.simulatedTick > MAX_EMBER_STEPS_PER_TICK) {
+                state.embers.addLast(ember); break;
+            }
+            BlockPos position = BlockPos.containing(ember.position);
+            if (!isSimulationRelevant(level, position)) continue;
+            if (now >= ember.nextWindSampleTick) {
+                ember.wind = FireWindEngine.windAt(level, ember.position)
+                    .scale(ventilationFactor(level, state, position, now));
+                ember.nextWindSampleTick = now + EMBER_WIND_SAMPLE_TICKS;
+                WarModPerformanceDiagnostics.add(WarModPerformanceDiagnostics.Gauge.FIRE_EMBER_WIND_SAMPLES, 1);
+            }
+            boolean landed = false;
+            while (ember.simulatedTick < now && steps < MAX_EMBER_STEPS_PER_TICK) {
+                // Bounded replay keeps collision and the client integrator on the
+                // same timeline when the cooperative scheduler defers a flight.
+                ember.simulatedTick++; steps++;
+                double progress = Mth.clamp((ember.simulatedTick - ember.startTick)
+                    / (double)Math.max(1, ember.lifetime), 0.0, 1.0);
+                ember.velocity = stepEmberVelocity(ember.velocity, ember.wind, ember.seed,
+                    ember.startTick, ember.simulatedTick, progress);
+                Vec3 next = ember.position.add(ember.velocity);
+                if (advanceEmber(level, state, ember, next, now)) { landed = true; break; }
+                ember.position = next;
+            }
+            if (!landed) state.embers.addLast(ember);
         }
+        WarModPerformanceDiagnostics.add(WarModPerformanceDiagnostics.Gauge.FIRE_EMBER_STEPS, steps);
+        WarModPerformanceDiagnostics.record(WarModPerformanceDiagnostics.Subsystem.FIRE_EMBERS, started);
     }
 
 	private static boolean advanceEmber(final ServerLevel level, final LevelState fireState,
 		final Ember ember, final Vec3 next, final long now) {
-		Vec3 travel = next.subtract(ember.position);
-		int steps = Math.min(MAX_EMBER_COLLISION_STEPS,
-			Math.max(1, Mth.ceil(travel.length() * 4.0)));
-		for (int step = 1; step <= steps; step++) {
-			Vec3 sample = ember.position.add(travel.scale(step / (double) steps));
-			BlockPos host = BlockPos.containing(sample);
+        return EmberVoxelTraversal.trace(ember.position, next, (host, face) -> {
 			if (!isLoaded(level, host)) return true;
 			BlockState stateAt = level.getBlockState(host);
-			if (stateAt.isAir()) continue;
+            if (stateAt.isAir()) return false;
 			FireFuelProfile profile = FireFuelProfile.of(stateAt);
 			if (profile.flammable()) {
-				Direction face = oppositeDominant(ember.velocity);
-				FireSurfaceAnchor anchor = FireSurfaceAnchor.center(host, face);
+				FireSurfaceAnchor anchor = FireSurfaceAnchor.landing(host, face, ember.position, next);
 				double ignitionChance = Mth.clamp(0.18 + ember.intensity * 0.58
 					* profile.emberSusceptibility(), 0.12, 0.88);
 				float contactDose = unit(mix(ember.seed ^ host.asLong() ^ now)) < ignitionChance
 					? 0.55F + ember.intensity * profile.emberSusceptibility() * 0.95F
 					: 0.18F + ember.intensity * 0.25F;
-				addPreheat(level, fireState, anchor, contactDose, ember.intensity,
+                int ignitionsBefore = fireState.newIgnitionsThisTick;
+                addPreheat(level, fireState, anchor, contactDose, ember.intensity,
 					ember.seed, now, profile, ember.rootExpiryTick);
+                WarModPerformanceDiagnostics.add(WarModPerformanceDiagnostics.Gauge.FIRE_EMBER_FUEL_CONTACTS, 1);
+                WarModPerformanceDiagnostics.add(WarModPerformanceDiagnostics.Gauge.FIRE_EMBER_IGNITIONS,
+                    fireState.newIgnitionsThisTick - ignitionsBefore);
 			}
 			return true;
-		}
-		return false;
+        });
 	}
 
     /** Shared deterministic ember integrator used by server collision and client prediction. */
@@ -1160,30 +1208,26 @@ public final class FireSimulationManager {
         Vec3 safeWind = wind == null ? Vec3.ZERO : wind;
         double horizontalSpeed = Math.sqrt(safeWind.x * safeWind.x + safeWind.z * safeWind.z);
         double seedAngle = unit(seed ^ 0x454D4245525F4355L) * Mth.TWO_PI;
-        Vec3 lateral = horizontalSpeed > 1.0E-5
-            ? new Vec3(-safeWind.z / horizontalSpeed, 0.0, safeWind.x / horizontalSpeed)
-            : new Vec3(Math.cos(seedAngle), 0.0, Math.sin(seedAngle));
+        double lateralX = horizontalSpeed > 1.0E-5 ? -safeWind.z / horizontalSpeed : Math.cos(seedAngle);
+        double lateralZ = horizontalSpeed > 1.0E-5 ? safeWind.x / horizontalSpeed : Math.sin(seedAngle);
         double age = Math.max(0.0, sampleTick - startTick);
         double amplitude = 0.008 + Math.min(0.040, horizontalSpeed * 0.040)
             * (0.55 + 0.45 * (1.0 - Mth.clamp(ageProgress, 0.0, 1.0)));
         double sway = Math.sin(age * 0.19 + seedAngle)
             + Math.sin(age * 0.071 + seedAngle * 1.73) * 0.46;
         double forwardFlutter = Math.cos(age * 0.127 + seedAngle * 0.61) * amplitude * 0.22;
-        Vec3 forward = horizontalSpeed > 1.0E-5
-            ? new Vec3(safeWind.x / horizontalSpeed, 0.0, safeWind.z / horizontalSpeed)
-            : new Vec3(-lateral.z, 0.0, lateral.x);
-        double lift = 0.018 * (1.0 - ageProgress) - 0.005 * ageProgress
-            + Math.sin(age * 0.163 + seedAngle * 0.79) * 0.0045;
-        return velocity.scale(0.86).add(safeWind.scale(0.14))
-            .add(lateral.scale(sway * amplitude)).add(forward.scale(forwardFlutter))
-            .add(0.0, lift, 0.0);
-    }
-
-    private static Direction oppositeDominant(final Vec3 velocity) {
-        double ax = Math.abs(velocity.x), ay = Math.abs(velocity.y), az = Math.abs(velocity.z);
-        if (ay >= ax && ay >= az) return velocity.y > 0.0 ? Direction.DOWN : Direction.UP;
-        if (ax >= az) return velocity.x > 0.0 ? Direction.WEST : Direction.EAST;
-        return velocity.z > 0.0 ? Direction.NORTH : Direction.SOUTH;
+        double forwardX = horizontalSpeed > 1.0E-5 ? safeWind.x / horizontalSpeed : -lateralZ;
+        double forwardZ = horizontalSpeed > 1.0E-5 ? safeWind.z / horizontalSpeed : lateralX;
+        // The hot fragment leaves the flame's updraft, cools, then settles. The
+        // old lift persisted almost until expiry, preventing flat-ground landing.
+        double lift = 0.014 * Math.max(0, 1 - age / 40.0)
+            - 0.013 * (0.35 + 0.65 * Mth.clamp(ageProgress, 0, 1))
+            + Math.sin(age * 0.163 + seedAngle * 0.79) * 0.003;
+        return new Vec3(velocity.x * 0.86 + safeWind.x * 0.14
+            + lateralX * sway * amplitude + forwardX * forwardFlutter,
+            velocity.y * 0.86 + safeWind.y * 0.14 + lift,
+            velocity.z * 0.86 + safeWind.z * 0.14
+            + lateralZ * sway * amplitude + forwardZ * forwardFlutter);
     }
 
     private static void removePatch(final LevelState state, final Patch patch) {
@@ -1209,7 +1253,7 @@ public final class FireSimulationManager {
 			state.nextHostEmberAttemptTick.remove(hostKey);
 			state.nextHostTransferTick.remove(hostKey);
 			state.nextHostDamageTick.remove(hostKey);
-			state.ventilation.remove(hostKey);
+			state.ventilation.remove(patch.anchor.host().relative(patch.anchor.face()).asLong());
 		} else state.hostPatchCounts.put(hostKey, remaining);
     }
 
@@ -1406,7 +1450,7 @@ public final class FireSimulationManager {
             * Math.exp(-analyticalHeatDecay(patch) * elapsed)), 0.0F, 1.2F);
         patch.heat = Math.min(patch.heat,
             1.2F * FireLifecyclePolicy.strength(patch.rootExpiryTick, now));
-        double coverageDecay = patch.phase == FirePhase.SMOLDERING ? 0.0020 : 0.0009;
+        double coverageDecay = patch.phase == FirePhase.SMOLDERING ? 0.0020 : patch.hotRock() ? 0.00032 : 0.0009;
         patch.coverage = Mth.clamp((float) (patch.coverage
             * Math.exp(-coverageDecay * elapsed)), 0.0F, 1.0F);
         if (patch.fuel < 0.28F && patch.phase == FirePhase.FLAMING)
@@ -1417,7 +1461,7 @@ public final class FireSimulationManager {
     }
 
     private static float analyticalBurnRate(final Patch patch) {
-        float pressure = 0.35F + patch.targetIntensity * patch.targetIntensity * 1.65F;
+        float pressure = patch.hotRock() ? 1.0F : 0.35F + patch.targetIntensity * patch.targetIntensity * 1.65F;
         return switch (patch.phase) {
             case IGNITION, GROWING -> 1.0F / Math.max(180, patch.burnTicks * 2);
             case FLAMING -> pressure / Math.max(160, patch.burnTicks);
@@ -1427,6 +1471,7 @@ public final class FireSimulationManager {
     }
 
     private static double analyticalHeatDecay(final Patch patch) {
+        if (patch.hotRock() && !patch.surfaceBurnLocked) return 0.00055;
         return switch (patch.phase) {
             case IGNITION, GROWING -> 0.0010;
             case FLAMING -> 0.0012;
@@ -1481,27 +1526,90 @@ public final class FireSimulationManager {
         for (Patch candidate : matches) removePatch(state, candidate);
     }
 
+    private record ViewInputs(java.util.UUID id, Vec3 viewer, List<FireCellSnapshot> sources,
+        List<FireEmberSnapshot> embers) { }
+
+    /** Publish the leading burst without waiting for end-of-tick terrain
+     * work. Avoid building a second snapshot if one is already in flight. */
+    public static synchronized void publishFlash(ServerLevel level, boolean first) {
+        LevelState state = LEVELS.get(level);
+        if (state == null) return;
+        if (first && !level.players().isEmpty()
+            && sendAreaOfInterestSnapshots(level, state, level.getGameTime())) {
+            state.urgentVisualSnapshotPending = false;
+        } else {
+            state.urgentVisualSnapshotPending = true;
+        }
+    }
+
     private static boolean sendAreaOfInterestSnapshots(final ServerLevel level,
         final LevelState state, final long now) {
+        // Never queue a backlog behind a slow viewer. Keep the pending flag
+        // set until this level's one outstanding snapshot has been published.
+        if (state.building != null) return false;
         List<ServerPlayer> players = List.copyOf(PlayerLookup.level(level));
         if (players.isEmpty()) return false;
         long generation = nextReplicationGeneration();
-        List<FireNetworking.ViewerSnapshot> snapshots = new ArrayList<>(players.size());
+        var inputs = new ArrayList<ViewInputs>(players.size());
+        int total = 0;
         for (ServerPlayer player : players) {
-            snapshots.add(buildViewerSnapshot(level, state, player, now,
-                generation));
+            Vec3 viewer = player.position();
+            var sources = visualSources(state, viewer, now);
+            inputs.add(new ViewInputs(player.getUUID(), viewer, sources,
+                nearbyEmbers(level, state, viewer)));
+            total += sources.size();
         }
-        FireNetworking.sendSnapshots(level, snapshots);
-        return !snapshots.isEmpty();
+        if (total < ASYNC_PATCH_THRESHOLD || state.patches.isEmpty()) {
+            FireNetworking.sendSnapshots(level, buildSnapshots(inputs, now, generation));
+        } else {
+            // Only immutable snapshots, positions and ids cross threads. All
+            // live block access, viewer lookup and packet sends stay on tick.
+            state.building = CompletableFuture.supplyAsync(
+                () -> buildSnapshots(inputs, now, generation), SNAPSHOT_WORKER);
+        }
+        return true;
+    }
+
+    private static List<FireNetworking.ViewerSnapshot> buildSnapshots(
+        List<ViewInputs> inputs, long now, long generation) {
+        var snapshots = new ArrayList<FireNetworking.ViewerSnapshot>(inputs.size());
+        for (ViewInputs input : inputs) snapshots.add(buildViewerSnapshot(input, now, generation));
+        return snapshots;
+    }
+
+    private static void publishSnapshot(ServerLevel level, LevelState state, long now) {
+        var building = state.building;
+        if (building == null || !building.isDone()) return;
+        state.building = null;
+        try {
+            var snapshots = building.join();
+            // Rebuild after teleport or an extinguished field. Removing a
+            // LevelState drops the future, so old worlds cannot publish here.
+            var ready = new ArrayList<FireNetworking.ViewerSnapshot>(snapshots.size());
+            for (var snapshot : snapshots) {
+                ServerPlayer viewer = level.getServer().getPlayerList().getPlayer(snapshot.playerId());
+                if (viewer == null || viewer.level() != level
+                    || viewer.position().distanceToSqr(snapshot.viewerPosition()) > 24 * 24
+                    || now - snapshot.serverGameTime() > NETWORK_INTERVAL_TICKS
+                    || state.patches.isEmpty()) {
+                    state.patchRefreshPending = true;
+                    continue;
+                }
+                ready.add(snapshot);
+            }
+            FireNetworking.sendSnapshots(level, ready);
+        } catch (CompletionException error) {
+            state.patchRefreshPending = true;
+            WarMod.LOGGER.error("Failed to aggregate fire patches", error);
+        }
     }
 
     static synchronized long nextReplicationGeneration() { return ++replicationGeneration; }
 
     private static FireNetworking.ViewerSnapshot buildViewerSnapshot(
-        final ServerLevel level, final LevelState state, final ServerPlayer player,
-        final long now, final long generation) {
-        Vec3 viewer = player.position();
-        List<FireCellSnapshot> sources = visualSources(state, viewer, now);
+        final ViewInputs input, final long now, final long generation) {
+        Vec3 viewer = input.viewer();
+        List<FireCellSnapshot> sources = input.sources();
         FireVisualRepresentationBuilder.Representation representation =
             FireVisualRepresentationBuilder.build(sources, viewer);
         WarModPerformanceDiagnostics.add(
@@ -1524,8 +1632,8 @@ public final class FireSimulationManager {
             WarModPerformanceDiagnostics.Gauge.FIRE_NEAR_CELL_OMISSIONS,
             representation.omittedCellsByBand().getOrDefault(
                 com.andye.warmod.fire.network.FireVisualBand.PATCH, 0));
-        return new FireNetworking.ViewerSnapshot(player.getUUID(), viewer, now, generation,
-            representation, nearbyEmbers(level, state, viewer));
+        return new FireNetworking.ViewerSnapshot(input.id(), viewer, now, generation,
+            representation, input.embers());
     }
 
     private static List<FireCellSnapshot> visualSources(final LevelState state,
@@ -1556,8 +1664,9 @@ public final class FireSimulationManager {
             || patch.lastVisualUpdateTick != Long.MIN_VALUE
                 && now - patch.lastVisualUpdateTick < 4L) return;
         float smoke = smokeProduction(patch, profile);
-        Vec3 wind = FireWindEngine.ambientWindAt(level, patch.anchor.position()).scale(
-            ventilationFactor(level, state, patch.anchor.host(), now));
+        // Preserve the outside field for smoke that clears a vent. The client
+        // applies shelter per parcel, including when several hosts share a cell.
+        Vec3 wind = FireWindEngine.ambientWindAt(level, patch.anchor.position());
         state.visualIndex.upsert(new FireCellSnapshot(patch.id, patch.anchor,
             patch.targetIntensity,
             patch.heat, patch.coverage, smoke, patch.phase, patch.seed,
@@ -1568,9 +1677,14 @@ public final class FireSimulationManager {
     private static List<FireEmberSnapshot> emberSnapshots(final ServerLevel level,
         final LevelState state) {
 		List<FireEmberSnapshot> snapshots = new ArrayList<>(state.embers.size());
-		for (Ember ember : state.embers) snapshots.add(new FireEmberSnapshot(ember.id,
+        for (Ember ember : state.embers) {
+            // The packet's common sample time is now. Do not label a deferred
+            // position with that time and make the client predict the wrong path.
+            if (ember.simulatedTick != level.getGameTime()) continue;
+            snapshots.add(new FireEmberSnapshot(ember.id,
 			ember.position, ember.velocity, ember.wind,
-            ember.intensity, ember.seed, ember.startTick, ember.lifetime));
+                ember.intensity, ember.seed, ember.startTick, ember.lifetime));
+        }
         return snapshots;
     }
 
@@ -1769,36 +1883,28 @@ public final class FireSimulationManager {
         long key = host.asLong();
         CachedVentilation cached = state.ventilation.get(key);
         if (cached != null && cached.expiresAt() >= now) return cached.factor();
-        BlockPos air = host.above();
-        float factor;
-        if (isLoaded(level, air) && level.canSeeSky(air)) {
-            factor = 1.0F;
-        } else {
-            int openDirections = 0;
-            int longestRun = 0;
+        // Only an actual connection to outside can carry ambient wind.
+        float factor = FireAirSpace.sky(level, host) ? 1.0F : 0.0F;
+        if (factor == 0 && FireAirSpace.clear(level, host)) {
             for (Direction direction : Direction.Plane.HORIZONTAL) {
-                int run = 0;
-                for (int distance = 1; distance <= 6; distance++) {
-                    BlockPos sample = air.relative(direction, distance);
-                    if (!isLoaded(level, sample) || !level.getFluidState(sample).isEmpty()
-                        || !level.getBlockState(sample).getCollisionShape(level, sample).isEmpty()) break;
-                    run++;
+                for (int distance = 1; distance <= 5; distance++) {
+                    BlockPos sample = host.relative(direction, distance);
+                    if (!FireAirSpace.clear(level, sample)) break;
+                    if (FireAirSpace.sky(level, sample)) {
+                        factor += 0.23F / distance;
+                        break;
+                    }
                 }
-                if (run >= 3) openDirections++;
-                longestRun = Math.max(longestRun, run);
             }
-            int verticalRun = 0;
-            for (int distance = 1; distance <= 6; distance++) {
-                BlockPos sample = air.above(distance);
-                if (!isLoaded(level, sample) || !level.getFluidState(sample).isEmpty()
-                    || !level.getBlockState(sample).getCollisionShape(level, sample).isEmpty()) break;
-                verticalRun++;
-            }
-            factor = Mth.clamp(0.04F + longestRun * 0.065F + openDirections * 0.08F
-                + verticalRun * 0.025F, 0.04F, 0.82F);
+        }
+        // Moving firebrands visit air positions that have no burning host to
+        // remove the cache entry later. Bound that stream with O(1) eviction.
+        if (!state.ventilation.containsKey(key) && state.ventilation.size() >= MAX_VENTILATION_CACHE_ENTRIES) {
+            var oldest = state.ventilation.keySet().iterator();
+            oldest.next(); oldest.remove();
         }
         state.ventilation.put(key, new CachedVentilation(factor,
-            now + VENTILATION_CACHE_TICKS + Math.floorMod(mix(key), 24L)));
+            now + VENTILATION_CACHE_TICKS + Math.floorMod(mix(key), 9L)));
         return factor;
     }
 
@@ -1905,6 +2011,7 @@ public final class FireSimulationManager {
     private static double unit(final long value) { return (mix(value) >>> 11) * 0x1.0p-53; }
 
     private static final class LevelState {
+        private CompletableFuture<List<FireNetworking.ViewerSnapshot>> building;
         private final LinkedHashMap<Long, Patch> patches = new LinkedHashMap<>();
         private final HashMap<SurfaceKey, Long> surfaceIndex = new HashMap<>();
         private final LinkedHashMap<SurfaceKey, Long> surfaceCooldowns =
@@ -1913,7 +2020,7 @@ public final class FireSimulationManager {
 		private final HashMap<Long, Long> nextHostEmberAttemptTick = new HashMap<>();
 		private final HashMap<Long, Long> nextHostTransferTick = new HashMap<>();
 		private final HashMap<Long, Long> nextHostDamageTick = new HashMap<>();
-		private final HashMap<Long, CachedVentilation> ventilation = new HashMap<>();
+        private final LinkedHashMap<Long, CachedVentilation> ventilation = new LinkedHashMap<>();
         private final HashMap<Long, HashSet<Long>> patchChunkIndex = new HashMap<>();
         private final HashMap<Long, HashSet<Long>> smokeCellIndex = new HashMap<>();
         private final HashMap<Long, HashSet<Long>> dormantChunkIndex = new HashMap<>();
@@ -1966,6 +2073,10 @@ public final class FireSimulationManager {
         private long lastVisualUpdateTick = Long.MIN_VALUE;
         private long rootExpiryTick;
 
+        // Non-consumable organic surfaces are at most 600 ticks, ordinary
+        // non-fuel brush strokes at most 380. This survives save/restore.
+        private boolean hotRock() { return surfaceFlame && burnTicks >= 760; }
+
         private Patch(final long id, final FireSurfaceAnchor anchor,
             final float targetIntensity, final FirePhase phase, final float heat,
             final float coverage, final int burnTicks, final long seed, final long now,
@@ -1997,6 +2108,8 @@ public final class FireSimulationManager {
         private final long startTick;
         private final int lifetime;
         private final long rootExpiryTick;
+        private long simulatedTick;
+        private long nextWindSampleTick;
         private Ember(final long id, final Vec3 position, final Vec3 velocity, final Vec3 wind,
             final float intensity,
             final long seed, final long startTick, final int lifetime,
@@ -2005,6 +2118,8 @@ public final class FireSimulationManager {
 			this.wind = wind == null ? Vec3.ZERO : wind; this.intensity = intensity;
             this.seed = seed; this.startTick = startTick; this.lifetime = lifetime;
             this.rootExpiryTick = rootExpiryTick;
+            simulatedTick = startTick;
+            nextWindSampleTick = startTick + 1 + Math.floorMod(id, EMBER_WIND_SAMPLE_TICKS);
         }
     }
 

@@ -5,6 +5,10 @@ import java.util.Objects;
 import net.minecraft.world.phys.Vec3;
 
 public final class WarheadTrajectory {
+	// Carried payloads are already in flight. Give them a shorter minimum
+	// than a direct launch, while keeping enough ticks for terminal steering.
+	private static final int MINIMUM_DIVE_TICKS = 18;
+	private static final double DIVE_SPEED_GAIN = 3.15;
 	private static final double EASING_POWER = 1.6;
 	private static final double VELOCITY_STEP_TICKS = 0.25;
 	private static final double CLUSTER_GRAVITY_PER_TICK_SQUARED = 0.05;
@@ -20,9 +24,43 @@ public final class WarheadTrajectory {
 			throw new IllegalArgumentException("trajectory positions must be finite");
 		}
 		int estimated = (int)Math.ceil(start.distanceTo(intendedTarget)
-			/ WarheadConstants.TRAJECTORY_SPEED_BLOCKS_PER_TICK);
+			/ IcbmConstants.TERMINAL_SPEED_BLOCKS_PER_TICK);
 		return Math.max(IcbmConstants.MINIMUM_TERMINAL_TICKS,
 			Math.min(IcbmConstants.MAXIMUM_TERMINAL_TICKS, estimated));
+	}
+
+	/** A moving payload starts at the end of the coast. Direct launches and
+	 * saves without a carrier retain their original launch timing. */
+	public static int terminalFlightTicks(Vec3 start, Vec3 target, Vec3 inherited) {
+		if (inherited == null || !inherited.isFinite()) throw new IllegalArgumentException("carrier velocity");
+		if (inherited.lengthSqr() < 1.0E-8) return terminalFlightTicks(start, target);
+		if (!start.isFinite() || !target.isFinite()) throw new IllegalArgumentException("trajectory positions");
+		double averageSpeed = inherited.length() * (1.0 + DIVE_SPEED_GAIN) * 0.5;
+		return Math.clamp((int) Math.ceil(start.distanceTo(target) / averageSpeed),
+			MINIMUM_DIVE_TICKS, IcbmConstants.MAXIMUM_TERMINAL_TICKS);
+	}
+
+	/** Constant acceleration from the incoming tangent to the designated
+	 * endpoint. Use the same curve and derivative for rendering, sound and
+	 * collision checks, including each child's lateral steering. */
+	public static Vec3 position(Vec3 start, Vec3 target, double elapsed, int ticks,
+		int clusterIndex, int clusterCount, Vec3 inherited) {
+		if (inherited.lengthSqr() < 1.0E-8)
+			return position(start, target, elapsed, ticks, clusterIndex, clusterCount);
+		validateTrajectory(start, target, elapsed, ticks);
+		if (elapsed <= 0) return start;
+		if (elapsed >= ticks) return target;
+		double u = elapsed / ticks;
+		return start.lerp(target, u * u).add(inherited.scale(ticks * u * (1.0 - u)));
+	}
+
+	public static Vec3 velocity(Vec3 start, Vec3 target, double elapsed, int ticks,
+		int clusterIndex, int clusterCount, Vec3 inherited) {
+		if (inherited.lengthSqr() < 1.0E-8)
+			return velocity(start, target, elapsed, ticks, clusterIndex, clusterCount);
+		validateTrajectory(start, target, elapsed, ticks);
+		double u = clamp(elapsed / ticks, 0, 1);
+		return target.subtract(start).scale(2.0 * u / ticks).add(inherited.scale(1.0 - 2.0 * u));
 	}
 
 	public static double progress(final double elapsedTicks, final int flightTicks) {

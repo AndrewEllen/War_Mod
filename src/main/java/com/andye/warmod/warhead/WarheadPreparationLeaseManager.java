@@ -28,7 +28,16 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class WarheadPreparationLeaseManager {
     static final int MAX_TICKET_REQUESTS_PER_LEVEL_TICK = 48;
+    // A single heavy footprint spans thousands of chunks. Keep the terrain
+    // workers available for player movement and the entity-ticking approach.
+    static final int MAX_OUTSTANDING_LOADS = 240;
     private static final int LOAD_RETRY_TICKS = 20;
+
+    static int requestBudget(int outstanding, int missing) {
+        return Math.max(0, Math.min(missing,
+            Math.min(MAX_TICKET_REQUESTS_PER_LEVEL_TICK, MAX_OUTSTANDING_LOADS - outstanding)));
+    }
+
     private static final Map<ServerLevel, LevelState> LEVELS = new IdentityHashMap<>();
     private static boolean registered;
 
@@ -98,6 +107,7 @@ public final class WarheadPreparationLeaseManager {
         }
         boolean readDomainReady = true;
         for (long packed : lease.required) {
+            if (lease.owned.contains(packed)) continue;
             if (!fullChunkReady(level, state, packed)) {
                 readDomainReady = false;
                 break;
@@ -171,7 +181,27 @@ public final class WarheadPreparationLeaseManager {
         state = LEVELS.get(level);
         if (state == null) return;
 
-        int remaining = MAX_TICKET_REQUESTS_PER_LEVEL_TICK;
+        // Only outstanding loads can newly fail. A completed ticket stays
+        // referenced until lease release and no longer needs polling.
+        var pending = state.pendingLoads.iterator();
+        while (pending.hasNext()) {
+            long packed = pending.nextLong();
+            CompletableFuture<?> future = state.loads.get(packed);
+            if (future != null && !future.isDone()) continue;
+            pending.remove();
+            if (future != null && future.isCompletedExceptionally()) {
+                level.getChunkSource().removeTicketWithRadius(
+                    WarheadPreparationTicketType.WARHEAD_PREPARATION,
+                    ChunkPos.unpack(packed), 0);
+                state.ticketed.remove(packed);
+                state.loads.remove(packed);
+                state.retryAfter.put(packed, now + LOAD_RETRY_TICKS);
+            }
+        }
+
+        int remaining = requestBudget(state.pendingLoads.size(),
+            state.references.distinctChunks() - state.ticketed.size());
+        if (remaining == 0) return;
         for (Lease lease : state.leases.values()) {
             int inspected = 0;
             while (remaining > 0 && inspected < lease.priority.size()) {
@@ -187,24 +217,13 @@ public final class WarheadPreparationLeaseManager {
                             WarheadPreparationTicketType.WARHEAD_PREPARATION, chunk, 0);
                     state.ticketed.add(packed);
                     state.loads.put(packed, future);
+                    state.pendingLoads.add(packed);
                     remaining--;
                 } catch (RuntimeException failure) {
                     state.retryAfter.put(packed, now + LOAD_RETRY_TICKS);
                     WarMod.LOGGER.warn("Could not request preparation chunk {}", chunk,
                         failure);
                 }
-            }
-        }
-
-        for (long packed : new LongOpenHashSet(state.ticketed)) {
-            CompletableFuture<?> future = state.loads.get(packed);
-            if (future != null && future.isCompletedExceptionally()) {
-                level.getChunkSource().removeTicketWithRadius(
-                    WarheadPreparationTicketType.WARHEAD_PREPARATION,
-                    ChunkPos.unpack(packed), 0);
-                state.ticketed.remove(packed);
-                state.loads.remove(packed);
-                state.retryAfter.put(packed, now + LOAD_RETRY_TICKS);
             }
         }
     }
@@ -215,8 +234,7 @@ public final class WarheadPreparationLeaseManager {
         if (!state.ticketed.contains(packed) || future == null || !future.isDone()
             || future.isCompletedExceptionally()) return false;
         ChunkPos chunk = ChunkPos.unpack(packed);
-        return level.getChunkSource().hasChunk(chunk.x(), chunk.z())
-            && level.getChunkSource().getChunkNow(chunk.x(), chunk.z()) != null;
+        return level.getChunkSource().getChunkNow(chunk.x(), chunk.z()) != null;
     }
 
     private static void releaseReference(final ServerLevel level,
@@ -224,6 +242,7 @@ public final class WarheadPreparationLeaseManager {
         if (state.references.release(packed) > 0) return;
         state.retryAfter.remove(packed);
         state.loads.remove(packed);
+        state.pendingLoads.remove(packed);
         if (state.ticketed.remove(packed)) {
             level.getChunkSource().removeTicketWithRadius(
                 WarheadPreparationTicketType.WARHEAD_PREPARATION,
@@ -233,16 +252,16 @@ public final class WarheadPreparationLeaseManager {
 
     private static LongArrayList prioritized(final ServerLevel level,
         final List<WarheadPreparationLeaseTarget> targets, final LongSet required) {
-        ArrayList<Long> boxed = new ArrayList<>(required.size());
-        for (long packed : required) boxed.add(packed);
-        boxed.sort(Comparator
-            .comparingInt((Long packed) -> priorityBand(level, targets,
-                packed.longValue()))
-            .thenComparingDouble(packed -> distanceSqr(targets,
-                ChunkPos.unpack(packed.longValue())))
-            .thenComparingLong(Long::longValue));
-        LongArrayList result = new LongArrayList(boxed.size());
-        for (long packed : boxed) result.add(packed);
+        record Priority(long packed, int band, double distance) { }
+        ArrayList<Priority> ordered = new ArrayList<>(required.size());
+        for (long packed : required) {
+            ordered.add(new Priority(packed, priorityBand(level, targets, packed),
+                distanceSqr(targets, ChunkPos.unpack(packed))));
+        }
+        ordered.sort(Comparator.comparingInt(Priority::band)
+            .thenComparingDouble(Priority::distance).thenComparingLong(Priority::packed));
+        LongArrayList result = new LongArrayList(ordered.size());
+        for (Priority entry : ordered) result.add(entry.packed());
         return result;
     }
 
@@ -333,6 +352,7 @@ public final class WarheadPreparationLeaseManager {
         private final Map<UUID, Lease> leases = new java.util.LinkedHashMap<>();
         private final WarheadLeaseReferenceCounter references =
             new WarheadLeaseReferenceCounter();
+        private final LongOpenHashSet pendingLoads = new LongOpenHashSet();
         private final LongOpenHashSet ticketed = new LongOpenHashSet();
         private final Long2ObjectOpenHashMap<CompletableFuture<?>> loads =
             new Long2ObjectOpenHashMap<>();
@@ -341,6 +361,7 @@ public final class WarheadPreparationLeaseManager {
         private void clear() {
             leases.clear();
             references.clear();
+            pendingLoads.clear();
             ticketed.clear();
             loads.clear();
             retryAfter.clear();

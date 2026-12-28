@@ -96,7 +96,7 @@ public final class FireNetworking {
     private static List<ClientboundFireStatePayload> payloads(final ViewerSnapshot snapshot,
         final ViewerState viewer) {
         LinkedHashMap<Long, ClientboundFireStatePayload.CellEntry> current =
-            new LinkedHashMap<>();
+            LinkedHashMap.newLinkedHashMap(snapshot.representation().cells().size());
         for (FireVisualCell cell : snapshot.representation().cells()) {
             current.put(cell.id(), ClientboundFireStatePayload.CellEntry.from(cell));
         }
@@ -114,15 +114,19 @@ public final class FireNetworking {
                 WarModPerformanceDiagnostics.Gauge.FIRE_NETWORK_CELL_ADDS,
                 current.size());
         } else {
+            int adds = 0;
             for (Map.Entry<Long, ClientboundFireStatePayload.CellEntry> entry
                 : current.entrySet()) {
-                if (!entry.getValue().equals(viewer.cells.get(entry.getKey()))) {
+                var previous = viewer.cells.get(entry.getKey());
+                if (!entry.getValue().equals(previous)) {
                     cells.add(entry.getValue());
-                    WarModPerformanceDiagnostics.add(viewer.cells.containsKey(entry.getKey())
-                        ? WarModPerformanceDiagnostics.Gauge.FIRE_NETWORK_CELL_UPDATES
-                        : WarModPerformanceDiagnostics.Gauge.FIRE_NETWORK_CELL_ADDS, 1L);
+                    if (previous == null) adds++;
                 }
             }
+            WarModPerformanceDiagnostics.add(
+                WarModPerformanceDiagnostics.Gauge.FIRE_NETWORK_CELL_ADDS, adds);
+            WarModPerformanceDiagnostics.add(
+                WarModPerformanceDiagnostics.Gauge.FIRE_NETWORK_CELL_UPDATES, cells.size() - adds);
             for (long id : viewer.cells.keySet()) {
                 if (!current.containsKey(id)) removed.add(id);
             }
@@ -130,8 +134,7 @@ public final class FireNetworking {
                 WarModPerformanceDiagnostics.Gauge.FIRE_NETWORK_CELL_REMOVALS,
                 removed.size());
         }
-        viewer.cells.clear();
-        viewer.cells.putAll(current);
+        viewer.cells = current;
         List<ClientboundFireStatePayload.EmberEntry> embers = snapshot.embers().stream()
             .map(FireNetworking::emberEntry).toList();
         int pageCount = Math.max(1, Math.max(
@@ -176,7 +179,7 @@ public final class FireNetworking {
         List<FireEmberSnapshot> embers) { }
 
     private static final class ViewerState {
-        private final LinkedHashMap<Long, ClientboundFireStatePayload.CellEntry> cells =
+        private LinkedHashMap<Long, ClientboundFireStatePayload.CellEntry> cells =
             new LinkedHashMap<>();
         private long lastCompleteTick = Long.MIN_VALUE;
     }

@@ -115,16 +115,7 @@ public final class IcbmFlightControllerManager {
             Vec3 position = IcbmTrajectory.position(plan, elapsed);
             Vec3 velocity = IcbmTrajectory.velocity(plan, elapsed);
             double carrierRemaining = Math.max(0.0, plan.separationTick() - elapsed);
-            double terminalDistance = plan.separationPosition().distanceTo(plan.intendedTarget());
-            double terminalTicks = Math.ceil(
-                terminalDistance
-                    / com.andye.warmod.warhead.WarheadConstants.TRAJECTORY_SPEED_BLOCKS_PER_TICK
-            );
-            terminalTicks = net.minecraft.util.Mth.clamp(
-                terminalTicks,
-                IcbmConstants.MINIMUM_TERMINAL_TICKS,
-                IcbmConstants.MAXIMUM_TERMINAL_TICKS
-            );
+            int terminalTicks = plan.terminalTicks();
             snapshots.add(new IcbmPointDefenceSnapshot(
                 plan.missileId(),
                 plan.ownerPlayerId(),

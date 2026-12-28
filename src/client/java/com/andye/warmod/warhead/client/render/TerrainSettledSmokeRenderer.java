@@ -1,8 +1,5 @@
 package com.andye.warmod.warhead.client.render;
 
-import com.andye.warmod.warhead.WarheadPayloadType;
-import com.andye.warmod.warhead.WarheadVisualMath;
-import com.andye.warmod.warhead.WarheadYieldScaling;
 import com.andye.warmod.warhead.client.TerrainShockfrontNode;
 import com.andye.warmod.warhead.client.TerrainShockfrontSpoke;
 import com.mojang.blaze3d.vertex.PoseStack;
@@ -24,9 +21,9 @@ public final class TerrainSettledSmokeRenderer {
         final Quaternionf cameraOrientation) {
         if (age < 1.0) return;
         Basis basis = Basis.from(cameraOrientation);
-        if (nuclear) renderImmediateGroundShroud(pose, buffer, spokes, impactPosition,
+        if (nuclear && age >= 12.0) renderImmediateGroundShroud(pose, buffer, spokes, impactPosition,
             age, visualScale, visualSeed, lod, basis);
-        if (spokes == null || spokes.isEmpty()) return;
+        if (spokes == null || spokes.isEmpty() || (nuclear && age < 12.0)) return;
         /* Conventional settled smoke is a late, sparse aftermath layer. The
            airborne shroud owns the first several seconds around the hot body. */
         if (!nuclear && age < 160.0) return;
@@ -50,22 +47,6 @@ public final class TerrainSettledSmokeRenderer {
         renderSettledBase(pose, buffer, spokes, impactPosition,
             age, lifetime, visualScale, visualSeed, lod, nuclear, budgetScale,
             spokeStride, innerRadius, outerRadius, settleProgress, basis);
-
-        if (nuclear) {
-            float radiusScale = WarheadYieldScaling.radiusScale(
-                WarheadPayloadType.NUCLEAR, visualScale);
-            renderNuclearShockwall(pose, buffer, spokes, impactPosition, age,
-                visualScale, visualSeed, lod, basis,
-                WarheadVisualMath.groundShockwaveDistance(age, radiusScale),
-                (float) WarheadVisualMath.groundShockwaveAlpha(age, radiusScale), false);
-            double returnDistance = WarheadVisualMath.nuclearReturnWaveRadius(age, radiusScale);
-            if (returnDistance > 0.0) {
-                renderNuclearShockwall(pose, buffer, spokes, impactPosition, age,
-                    visualScale, visualSeed ^ 0x52455455524E5741L, lod, basis,
-                    returnDistance,
-                    (float) WarheadVisualMath.nuclearReturnWaveAlpha(age, radiusScale), true);
-            }
-        }
     }
 
     /** Dense, short-lived ground bank that survives independently of the moving front. */
@@ -75,7 +56,7 @@ public final class TerrainSettledSmokeRenderer {
         final long visualSeed, final WarheadMesh.Lod lod, final Basis basis) {
         final double lifetime = 420.0;
         if (age >= lifetime) return;
-        float appear = smoothstep(Mth.clamp((float) age / 9.0F, 0.0F, 1.0F));
+        float appear = smoothstep(Mth.clamp((float) (age - 12.0) / 30.0F, 0.0F, 1.0F));
         float fade = age < 180.0 ? 1.0F : smoothstep(Mth.clamp(
             (float) ((lifetime - age) / (lifetime - 180.0)), 0.0F, 1.0F));
         float alphaScale = appear * fade;
@@ -275,8 +256,10 @@ public final class TerrainSettledSmokeRenderer {
                     float systemFade = !nuclear || age < 2_300.0 ? 1.0F
                         : smoothstep(Mth.clamp((float) ((3_400.0 - age) / 1_100.0),
                             0.0F, 1.0F));
+                    float pickup = smoothstep((float)(age - (nuclear ? 12 : 160))
+                        / (25 + unit(particleSeed, 11) * 26));
                     float alpha = (nuclear ? 0.90F : 0.42F)
-                        * individualFade
+                        * pickup * individualFade
                         * systemFade
                         * (0.78F + unit(particleSeed, 5) * 0.20F);
                     billboard(pose, buffer, px, py, pz, particleRadius,
@@ -290,82 +273,6 @@ public final class TerrainSettledSmokeRenderer {
             }
         }
         return rendered;
-    }
-
-    /**
-     * Dense smoke wall travelling on the terrain path used by the physical
-     * pressure front. Cumulative path distance, rather than straight-line
-     * distance, keeps it attached when the front climbs hills.
-     */
-    private static void renderNuclearShockwall(final PoseStack.Pose pose,
-        final VertexConsumer buffer, final List<TerrainShockfrontSpoke> spokes,
-        final Vec3 impactPosition, final double age, final float visualScale,
-        final long visualSeed, final WarheadMesh.Lod lod, final Basis basis,
-        final double frontDistance, final float requestedAlpha,
-        final boolean returning) {
-        if (frontDistance <= 0.0) return;
-        float frontAlpha = Mth.clamp(requestedAlpha, 0.0F, 1.0F);
-        if (frontAlpha <= 0.004F) return;
-
-        double halfWidth = (returning ? 9.0 : 13.0) + visualScale * 3.0;
-        for (int spokeIndex = 0; spokeIndex < spokes.size(); spokeIndex++) {
-            List<TerrainShockfrontNode> nodes = spokes.get(spokeIndex).snapshotNodes();
-            for (int nodeIndex = 0; nodeIndex < nodes.size(); nodeIndex++) {
-                TerrainShockfrontNode node = nodes.get(nodeIndex);
-                if (!node.valid() || !node.visibleFromImpact()) continue;
-                double offset = node.cumulativePathDistance() - frontDistance;
-                if (Math.abs(offset) > halfWidth) continue;
-                float band = 1.0F - (float) (Math.abs(offset) / halfWidth);
-                long seed = mix(visualSeed ^ node.surfaceBlock().asLong()
-                    ^ (returning ? 0x5245545F57414C4CL : 0x4E554B455F57414CL));
-                int stacks = switch (lod) {
-                    case NEAR -> 9 + Math.floorMod((int) seed, 6);
-                    case MEDIUM -> 6 + Math.floorMod((int) seed, 4);
-                    case FAR -> 3 + Math.floorMod((int) seed, 3);
-                };
-                Vec3 base = node.position().subtract(impactPosition);
-                for (int stack = 0; stack < stacks; stack++) {
-                    long particleSeed = mix(seed
-                        + stack * 0xD1B54A32D192ED03L);
-                    float wallHeight = (returning ? 3.0F : 5.0F) + visualScale * 2.3F
-                        + unit(particleSeed, 0)
-                            * ((returning ? 8.0F : 12.0F) + visualScale * 3.0F);
-                    float layer = stack / (float) Math.max(1, stacks - 1);
-                    float py = (float) base.y
-                        + 0.12F + wallHeight * layer
-                        + signed(particleSeed, 1) * 0.72F;
-                    float radialJitter = signed(particleSeed, 2)
-                        * (2.0F + visualScale * 0.42F);
-                    double direct = Math.max(1.0E-4, node.directDistance());
-                    float radialX = (float) ((node.position().x - impactPosition.x)
-                        / direct);
-                    float radialZ = (float) ((node.position().z - impactPosition.z)
-                        / direct);
-                    float tangentX = -radialZ;
-                    float tangentZ = radialX;
-                    float px = (float) base.x + radialX * radialJitter
-                        + tangentX * signed(particleSeed, 3) * 1.8F;
-                    float pz = (float) base.z + radialZ * radialJitter
-                        + tangentZ * signed(particleSeed, 4) * 1.8F;
-                    float particleRadius = (2.55F
-                        + unit(particleSeed, 5) * 6.15F)
-                        * (0.92F + visualScale * 0.11F)
-                        * (0.90F + band * 0.42F);
-                    int selector = Math.floorMod((int) (particleSeed >>> 12), 100);
-                    int tone = selector < 28
-                        ? (returning ? 118 : 142)
-                            + Math.floorMod((int) (particleSeed >>> 23), 70)
-                        : (returning ? 36 : 44)
-                            + Math.floorMod((int) (particleSeed >>> 23), 90);
-                    float alpha = frontAlpha * (0.38F + band * 0.62F)
-                        * (0.82F + unit(particleSeed, 6) * 0.17F);
-                    billboard(pose, buffer, px, py, pz, particleRadius,
-                        unit(particleSeed, 7) * Mth.TWO_PI
-                            + (float) age * signed(particleSeed, 8) * 0.003F,
-                        tone, tone, tone, alpha, 0x980098, basis);
-                }
-            }
-        }
     }
 
     private record Basis(Vector3f right, Vector3f up, Vector3f normal) {
@@ -385,12 +292,12 @@ public final class TerrainSettledSmokeRenderer {
         float sine = Mth.sin(rotation);
         vertex(pose, buffer, centerX, centerY, centerZ, -radius, -radius,
             cosine, sine, 0.0F, 1.0F, red, green, blue, alpha, light, basis);
-        vertex(pose, buffer, centerX, centerY, centerZ, -radius, radius,
-            cosine, sine, 0.0F, 0.0F, red, green, blue, alpha, light, basis);
-        vertex(pose, buffer, centerX, centerY, centerZ, radius, radius,
-            cosine, sine, 1.0F, 0.0F, red, green, blue, alpha, light, basis);
         vertex(pose, buffer, centerX, centerY, centerZ, radius, -radius,
             cosine, sine, 1.0F, 1.0F, red, green, blue, alpha, light, basis);
+        vertex(pose, buffer, centerX, centerY, centerZ, radius, radius,
+            cosine, sine, 1.0F, 0.0F, red, green, blue, alpha, light, basis);
+        vertex(pose, buffer, centerX, centerY, centerZ, -radius, radius,
+            cosine, sine, 0.0F, 0.0F, red, green, blue, alpha, light, basis);
     }
 
     private static void vertex(final PoseStack.Pose pose,
@@ -408,7 +315,7 @@ public final class TerrainSettledSmokeRenderer {
                 centerZ + offsetZ)
             .setColor(red, green, blue,
                 Mth.clamp((int) (alpha * 255.0F), 0, 255))
-            .setUv(u, v).setOverlay(0).setLight(light)
+            .setUv(WarheadRenderPipelines.blastU(u, 3), v).setOverlay(0x000A0000).setLight(light)
             .setNormal(pose, basis.normal.x, basis.normal.y, basis.normal.z);
     }
 

@@ -47,6 +47,7 @@ public final class WarModPerformanceDiagnostics {
         WARHEAD_RELIGHT("prepared warhead relight completion"),
         WARHEAD_CHUNK_SYNC("prepared warhead tracked chunk sync"),
         FIRE_SIMULATION("fire simulation"),
+        FIRE_EMBERS("fire ember flight and collision"),
         FIRE_SNAPSHOT_PREPARATION("fire snapshot preparation"),
         FIRE_NETWORK("fire visual networking"),
         TERRAIN_OBSCURATION_SEND("nuclear terrain-obscuration networking");
@@ -73,6 +74,10 @@ public final class WarModPerformanceDiagnostics {
         ACTIVE_FIRE_PATCHES("active fire patches"),
         DORMANT_FIRE_PATCHES("dormant fire patches"),
         ACTIVE_FIRE_EMBERS("active fire embers"),
+        FIRE_EMBER_STEPS("fire ember integration steps"),
+        FIRE_EMBER_WIND_SAMPLES("fire ember wind samples"),
+        FIRE_EMBER_FUEL_CONTACTS("fire ember fuel landings"),
+        FIRE_EMBER_IGNITIONS("fire ember landing ignitions"),
         FIRE_SNAPSHOT_IN_PROGRESS("fire snapshot in progress"),
         FIRE_SNAPSHOT_PENDING_PATCHES("fire snapshot patches remaining"),
         TERRAIN_OBSCURATION_EMISSIONS("terrain-obscuration emissions"),

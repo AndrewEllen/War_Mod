@@ -14,8 +14,8 @@ import net.minecraft.world.phys.Vec3;
 public final class FireRepresentationPlan {
     public static final double TARGET_FLAME_PIXELS = 23.0;
     public static final double TARGET_SMOKE_PIXELS = 50.0;
-    private static final int MAX_FLAME_CARDS_PER_CELL = 64;
-    private static final int MAX_SMOKE_CARDS_PER_CELL = 32;
+    private static final int MAX_FLAME_CARDS_PER_CELL = 48;
+    private static final int MAX_SMOKE_CARDS_PER_CELL = 24;
 
     private FireRepresentationPlan() { }
 
@@ -33,7 +33,7 @@ public final class FireRepresentationPlan {
             requestedDetailLevel, 0.0F);
     }
 
-    /** Extra overlapping tongues inside fifteen blocks, fading out by thirty. */
+    /** Continuous near detail without multiplying overlapping translucent layers. */
     public static float closeDetailWeight(final double effectiveDistance) {
         double t = Mth.clamp((30.0 - effectiveDistance) / 15.0, 0.0, 1.0);
         return (float) (t * t * (3.0 - 2.0 * t));
@@ -58,9 +58,6 @@ public final class FireRepresentationPlan {
             * (1.0 + clump * 0.42);
         double flameDepth = Math.max(0.05, cell.flameEnergy() * 0.82);
         float close = exactPatch(cell) ? Mth.clamp(closeDetail, 0.0F, 1.0F) : 0.0F;
-        // Additional translucent detail fills the same envelope without turning
-        // close particles into broad, solid panels.
-        flameArea *= 1.0 + close * 0.12;
         double smokeArea = Math.max(0.08, footprintArea * (0.65
             + Math.sqrt(Math.max(0.0, cell.smokeMass())) * 0.82));
         double smokeDepth = Math.max(0.04, cell.smokeMass() * 0.92);
@@ -95,12 +92,13 @@ public final class FireRepresentationPlan {
                 * (1.0F + (float)clump * 0.42F) * density;
             if (cell.phase() == FirePhase.IGNITION) historicalFlames = Math.min(2,
                 historicalFlames);
-            flameCount = Mth.clamp(historicalFlames * (1.0 + close * 0.75),
-                1, MAX_FLAME_CARDS_PER_CELL);
+            // Keep the original dense particle field. Visibility/overdraw limits
+            // apply to the sorted draw, not by replacing it with large sheets.
+            flameCount = Mth.clamp(historicalFlames, 1, 24);
             double historicalSmoke = (2.0F + cell.smokeMass() * 24.0F)
                 * (1.0F + (float)clump * 0.62F) * density;
             smokeCount = cell.smokeMass() <= 0.012F ? 0
-                : Mth.clamp(historicalSmoke, 1, MAX_SMOKE_CARDS_PER_CELL);
+                : Mth.clamp(historicalSmoke * 0.22, 1, 5);
         } else {
             flameCount = desiredCount(projectedArea, flameTarget, flameMinimum,
                 MAX_FLAME_CARDS_PER_CELL, flameArea, flameDepth,
@@ -150,7 +148,6 @@ public final class FireRepresentationPlan {
         // cancelled the intended inverse-square-root change in particle size.
         double opacity = smoke ? opacity(opticalDepth, count)
             : Math.min(0.86, 0.48 + opticalDepth * 0.16);
-        if (!smoke) opacity += (0.52 - opacity) * close;
         float radius = (float) Math.min(maximumRadius, Math.max(0.06,
             Math.sqrt(representedArea
                 / (Math.PI * count * Math.max(0.025, opacity)))));
@@ -165,13 +162,13 @@ public final class FireRepresentationPlan {
             long seed = mix(cell.seed() ^ (smoke ? 0x534D4F4B455F4344L
                 : 0x464C414D455F4344L) ^ identity * 0x9E3779B97F4A7C15L);
             Vec3 position = occupiedPosition(cell, index, seed);
-            if (smoke) {
-                position = position.add(0.0, 0.30 + maximumRadius * 0.34, 0.0);
-            } else if (exactPatch(cell)) {
+            // Smoke and flame share the air side of the face. A vertical
+            // offset here can move the source through an overhead slab.
+            if (exactPatch(cell)) {
                 position = position.add(Vec3.atLowerCornerOf(
                     cell.dominantFace().getUnitVec3i()).scale(0.045)).add(0.0, 0.02, 0.0);
-            } else {
-                position = position.add(0.0, 0.05 + maximumRadius * 0.12, 0.0);
+            } else if (cell.cellSize() > 1) {
+                position = position.add(0.0, 0.05, 0.0);
             }
             // A fractional final card fades in continuously at count boundaries;
             // existing radii shrink continuously to conserve the covered area.
@@ -181,7 +178,7 @@ public final class FireRepresentationPlan {
                     * representationWeight
                 : alpha * (float)fraction;
             cards.add(new Card(position, radius, Math.min(smoke ? 0.72F : 0.96F,
-                cardAlpha), seed));
+                cardAlpha), seed, smoke ? -1 : cell.maximumHeat()));
         }
         return List.copyOf(cards);
     }
@@ -294,7 +291,15 @@ public final class FireRepresentationPlan {
         return value ^ value >>> 31;
     }
 
-    public record Card(Vec3 position, float radius, float opacity, long seed) { }
+    public record Card(Vec3 position, float radius, float opacity, long seed, float heat,
+        long ignitionTick, float envelopeHeight) {
+        public Card(Vec3 position, float radius, float opacity, long seed, float heat) {
+            this(position, radius, opacity, seed, heat, Long.MIN_VALUE, -1);
+        }
+        public Card(Vec3 position, float radius, float opacity, long seed) {
+            this(position, radius, opacity, seed, -1);
+        }
+    }
     public record CellPlan(List<Card> flames, List<Card> smoke, int sparkCount,
         float representedFlameArea, float representedSmokeOpticalDepth,
         float representationWeight) {

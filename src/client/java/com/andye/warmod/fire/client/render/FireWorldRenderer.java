@@ -4,7 +4,6 @@ import com.andye.warmod.diagnostics.client.ClientPerformanceTelemetry;
 import com.andye.warmod.fire.FireRepresentationPlan;
 import com.andye.warmod.fire.FireRepresentationPlan.Card;
 import com.andye.warmod.fire.FireRepresentationPlan.CellPlan;
-import com.andye.warmod.fire.FireSurfaceAnchor;
 import com.andye.warmod.fire.FireVisualLodPolicy;
 import com.andye.warmod.fire.client.ClientFireVisualManager;
 import com.andye.warmod.fire.client.ClientFireVisualManager.VisualCell;
@@ -17,15 +16,16 @@ import com.andye.warmod.particle.gpu.GpuParticleEngine;
 import com.andye.warmod.particle.gpu.GpuParticleEngine.FireFieldCell;
 import com.andye.warmod.particle.gpu.GpuParticleEngine.FireFieldEmber;
 import com.andye.warmod.particle.gpu.GpuParticleEngine.FireFieldSubmission;
-import com.andye.warmod.warhead.client.render.WarheadRenderPipelines;
 import com.andye.warmod.warhead.client.render.WarheadRenderSettings;
-import com.mojang.blaze3d.vertex.PoseStack;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.EnumMap;
+import java.util.Comparator;
+import com.andye.warmod.particle.WorldEffectParticles;
+import com.mojang.blaze3d.vertex.PoseStack;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionContext;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionEvents;
@@ -39,6 +39,8 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import org.joml.FrustumIntersection;
@@ -51,13 +53,21 @@ public final class FireWorldRenderer {
     private static final int GPU_FIELD_CELL_SIZE = 64;
     private static final float EMBER_VISIBILITY_RADIUS = 0.75F;
     private static final FireOcclusionCache OCCLUSION = new FireOcclusionCache();
+    private static final FireSurfaceBodies SURFACE_BODIES = new FireSurfaceBodies();
     private static volatile RenderFrame currentFrame = RenderFrame.EMPTY;
     private static volatile FireRenderStats lastStats = FireRenderStats.EMPTY;
+    private static volatile FireDrawStats lastDrawStats = new FireDrawStats(0, 0, 0, 0, 0);
+    private static final PoseStack.Pose PARTICLE_POSE = new PoseStack().last();
     private static boolean registered;
     private static ClientLevel planLevel;
     private static final Map<FireVisualBand, Long2ObjectOpenHashMap<CachedPlan>> PLANS =
         new EnumMap<>(FireVisualBand.class);
     private static long planPruneTick = Long.MIN_VALUE;
+    private static List<VisualCell> plannedCells;
+    private static CameraProjection plannedProjection;
+    private static double plannedQuality;
+    private static int plannedDistance;
+    private static long plannedTick;
 
     private FireWorldRenderer() { }
 
@@ -73,6 +83,7 @@ public final class FireWorldRenderer {
         ClientLevel level = context.level();
         CameraRenderState camera = context.levelState().cameraRenderState;
         if (level == null || camera == null || camera.pos == null) {
+            plannedCells = null;
             currentFrame = RenderFrame.EMPTY;
             lastStats = FireRenderStats.EMPTY;
             GpuParticleEngine.recordClientFirePatches(0);
@@ -82,6 +93,8 @@ public final class FireWorldRenderer {
         }
         Vec3 cameraPosition = camera.pos;
         if (planLevel != level) {
+            plannedCells = null;
+            SURFACE_BODIES.clear();
             PLANS.clear();
             for (FireVisualBand band : FireVisualBand.values())
                 PLANS.put(band, new Long2ObjectOpenHashMap<>());
@@ -97,7 +110,7 @@ public final class FireWorldRenderer {
         Quaternionf orientation = camera.orientation == null
             ? new Quaternionf() : new Quaternionf(camera.orientation);
         CameraProjection projection = CameraProjection.create(camera);
-        OCCLUSION.begin(level, cameraPosition, level.getGameTime());
+        OCCLUSION.begin(level, cameraPosition, tick);
         double gameTime = ClientFireVisualManager.INSTANCE.renderTime(level,
             (float) context.deltaTracker().getGameTimeDeltaPartialTick(true));
         float cpuFlameWeight = GpuParticleEngine.cpuOpticalWeight(
@@ -114,11 +127,13 @@ public final class FireWorldRenderer {
             GpuParticleEngine.VisualLayer.SMOKE);
         boolean gpuEmbers = GpuParticleEngine.shouldSubmitGpu(
             GpuParticleEngine.VisualLayer.EMBERS);
-        List<VisualCell> clientCells = ClientFireVisualManager.INSTANCE.snapshot(level);
-        GpuParticleEngine.recordClientFirePatches(clientCells.size());
+        List<VisualCell> sources = ClientFireVisualManager.INSTANCE.snapshot(level);
+        GpuParticleEngine.recordClientFirePatches(sources.size());
+        List<VisualCell> clientCells = SURFACE_BODIES.collect(sources);
         ArrayList<FireRenderCell> renderCells = new ArrayList<>(clientCells.size());
         Map<Long, FireFieldBuilder> gpuFields = new LinkedHashMap<>();
         int sourceHosts = 0;
+        boolean constrainedCells = false;
         int representedCells = 0;
         int cpuFlameCards = 0;
         int cpuSmokeCards = 0;
@@ -129,6 +144,31 @@ public final class FireWorldRenderer {
         // terrain look populated with floating effects.
         int terrainRenderChunks = Math.max(2,
             Minecraft.getInstance().options.getEffectiveRenderDistance());
+
+        // While watching a blast the camera can stay still for many frames.
+        // Reuse only this tick's immutable visibility and sorted plans. Wind,
+        // glow, animation time and the draw budget still advance every frame.
+        RenderFrame previousFrame = currentFrame;
+        boolean cpuOnly = !clientCells.isEmpty() && cpuFlames && cpuSmoke && cpuEmbers
+            && !gpuFlames && !gpuSmoke && !gpuEmbers
+            && cpuFlameWeight == 1.0F && cpuSmokeWeight == 1.0F;
+        if (cpuOnly && previousFrame != RenderFrame.EMPTY && plannedCells == clientCells
+            && plannedTick == tick && plannedQuality == quality && plannedDistance == terrainRenderChunks
+            && cameraPosition.equals(plannedProjection.position())
+            && orientation.equals(previousFrame.cameraOrientation())
+            && projection.viewportHeight() == plannedProjection.viewportHeight()
+            && java.util.Objects.equals(projection.viewProjection(), plannedProjection.viewProjection())) {
+            currentFrame = new RenderFrame(gameTime, orientation, previousFrame.cells(),
+                previousFrame.embers(), true, true, true,
+                new FireFrameBudget(camera.projectionMatrix, camera.viewRotationMatrix, quality));
+            ClientPerformanceTelemetry.recordFireNanos(System.nanoTime() - extractionStarted);
+            return;
+        }
+        plannedCells = cpuOnly ? clientCells : null;
+        plannedTick = tick;
+        plannedProjection = projection;
+        plannedQuality = quality;
+        plannedDistance = terrainRenderChunks;
 
         for (VisualCell visual : clientCells) {
             FireVisualCell cell = visual.cell();
@@ -159,49 +199,74 @@ public final class FireWorldRenderer {
             float representationWeight = visual.transitionWeight()
                 * FireVisualLodPolicy.representationWeight(cell.band(), distance, continuousDetail);
             if (representationWeight <= 0.001F) continue;
-            BlockPos centerBlock = BlockPos.containing(worldPosition);
+            // A tall smoke plume must not keep every ground flame alive behind
+            // the camera or an opaque wall. Cull the two envelopes separately.
+            double flameRise = Math.max(1.0, cell.flameEnvelopeHeight() * 0.70 + 2.4);
+            float flameRadius = boundsRadius + (float)(flameRise * 0.5);
+            boolean visibleFlames = projection.visible(dx, dy + flameRise * 0.5, dz,
+                    distanceSquared, flameRadius)
+                && OCCLUSION.visibleVolume(level, cameraPosition, cell, false, flameRise);
+            boolean visibleSmoke = smokeHalfHeight > 0
+                && OCCLUSION.visibleVolume(level, cameraPosition, cell, true,
+                    smokeHalfHeight * 2.0 + 2.0);
+            if (!visibleFlames && !visibleSmoke) continue;
             float closeDetail = cell.band().exactPatch() ? FireRepresentationPlan.closeDetailWeight(
                 distance / projection.projectionScale()) : 0.0F;
             var cache = PLANS.get(cell.band());
             CachedPlan previous = cache.get(cell.id());
             CellPlan plan;
             if (previous != null && previous.cell == cell
-                && previous.projected == projectedCellDiameter && previous.quality == quality
-                && previous.weight == representationWeight && previous.close == closeDetail) {
+                && Math.abs(previous.projected - projectedCellDiameter)
+                    <= Math.max(0.5, projectedCellDiameter * 0.025)
+                && previous.quality == quality
+                && Math.abs(previous.weight - representationWeight) < 0.015F
+                && Math.abs(previous.close - closeDetail) < 0.025F) {
                 plan = previous.plan;
                 previous.lastUsed = tick;
                 reusedPlans++;
             } else {
-                plan = FireRepresentationPlan.plan(cell, projectedCellDiameter,
+                plan = SURFACE_BODIES.particlePlan(cell, projectedCellDiameter,
                     quality, representationWeight, detailLevel, closeDetail);
                 if (cache.size() >= 32768) cache.clear();
                 cache.put(cell.id(), new CachedPlan(cell, projectedCellDiameter, quality,
                     representationWeight, closeDetail, plan, tick));
             }
             if (plan.flames().isEmpty() && plan.smoke().isEmpty()) continue;
+            visibleFlames &= !plan.flames().isEmpty();
+            visibleSmoke &= !plan.smoke().isEmpty();
+            if (!visibleFlames && !visibleSmoke) continue;
             representedCells++;
-            if (cpuFlames) cpuFlameCards += plan.flames().size();
-            if (cpuSmoke) cpuSmokeCards += plan.smoke().size();
+            SmokeFlow[] flames = visibleFlames ? ClientSmokeFlowField.INSTANCE.sample(level, plan.flames()) : null;
+            SmokeFlow[] smoke = visibleSmoke ? ClientSmokeFlowField.INSTANCE.sample(level, plan.smoke()) : null;
+            // GPU fields have no room bounds. Keep sheltered batches on the
+            // clipped path even during a transition between particle engines.
+            boolean clipped = flames != null || smoke != null;
+            constrainedCells |= clipped;
+            if ((cpuFlames || clipped) && visibleFlames) cpuFlameCards += plan.flames().size();
+            if ((cpuSmoke || clipped) && visibleSmoke) cpuSmokeCards += plan.smoke().size();
             Vec3 wind = ClientFireVisualManager.INSTANCE.effectiveWind(worldPosition,
                 cell.wind(), gameTime);
-            if (gpuFlames || gpuSmoke) field(gpuFields, worldPosition).cells.add(
+            if (!clipped && (gpuFlames || gpuSmoke)) field(gpuFields, worldPosition).cells.add(
                 new FireFieldCell(cell.id(), cell.band(), worldPosition,
                     Vec3.atLowerCornerOf(cell.dominantFace().getUnitVec3i()), wind,
                     cell.averageIntensity(), cell.maximumHeat(), cell.smokeMass(),
                     cell.flameEnvelopeHeight(), boundsRadius,
-                    filteredPlan(plan, gpuFlames, gpuSmoke), cell.seed()));
-            if (cpuFlames || cpuSmoke || cpuEmbers) {
-                SmokeFlow smokeFlow = smokeFlow(level, cell, centerBlock);
+                    filteredPlan(plan, gpuFlames && visibleFlames, gpuSmoke && visibleSmoke), cell.seed()));
+            if (clipped || cpuFlames || cpuSmoke || cpuEmbers) {
                 renderCells.add(new FireRenderCell(cell, plan,
-                    new Vec3(dx, dy, dz), wind, smokeFlow,
+                    new Vec3(dx, dy, dz), wind, flames, smoke,
                     distance, projectedCellDiameter, cameraPosition,
-                    cpuFlameWeight, cpuSmokeWeight,
+                    visibleFlames ? (clipped ? 1 : cpuFlameWeight) : 0,
+                    visibleSmoke ? (clipped ? 1 : cpuSmokeWeight) : 0,
                     closeDetail, visual.windHistory()));
             }
         }
 
         List<FireRenderEmber> embers = new ArrayList<>();
         for (VisualEmber ember : ClientFireVisualManager.INSTANCE.emberSnapshot(level)) {
+            // Fire spread uses every authoritative flight. Only a sparse,
+            // stable selection needs a visible glowing head and smoke trail.
+            if (stableUnit(ember.id() ^ ember.seed() ^ 0x56495349424C45L) > 0.28) continue;
             Vec3 worldPosition = ember.position();
             double dx = worldPosition.x - cameraPosition.x;
             double dy = worldPosition.y - cameraPosition.y;
@@ -236,10 +301,16 @@ public final class FireWorldRenderer {
                 ember.lifetime(), distance, projectedEmberDiameter, emberLodScale, trail));
         }
 
+        // Fill the screen budget with the nearest sources first. Dense foreground
+        // flames hide redundant background detail, rather than losing their cores.
+        renderCells.sort(Comparator.comparingDouble(FireRenderCell::distance)
+            .thenComparingLong(cell -> cell.cell().id()));
         currentFrame = renderCells.isEmpty() && embers.isEmpty()
             ? RenderFrame.EMPTY : new RenderFrame(gameTime, orientation,
                 List.copyOf(renderCells), List.copyOf(embers),
-                cpuFlames, cpuSmoke, cpuEmbers);
+                cpuFlames || constrainedCells, cpuSmoke || constrainedCells, cpuEmbers,
+                new FireFrameBudget(camera.projectionMatrix, camera.viewRotationMatrix, quality));
+        if (currentFrame == RenderFrame.EMPTY) lastDrawStats = new FireDrawStats(0, 0, 0, 0, 0);
         for (FireFieldBuilder builder : gpuFields.values()) {
             FireFieldSubmission submission = builder.finish();
             if (submission != null) GpuParticleEngine.submitFireField(submission);
@@ -248,15 +319,6 @@ public final class FireWorldRenderer {
             cpuFlameCards, cpuSmokeCards, reusedPlans);
         ClientPerformanceTelemetry.recordFireNanos(
             Math.max(0L, System.nanoTime() - extractionStarted));
-    }
-
-    private static SmokeFlow smokeFlow(final ClientLevel level,
-        final FireVisualCell cell, final BlockPos centerBlock) {
-        if (cell.cellSize() > 2 || !level.hasChunkAt(centerBlock))
-            return new SmokeFlow(8.5F, 3.0F, Vec3.ZERO, false, 1.0F);
-        FireSurfaceAnchor anchor = new FireSurfaceAnchor(centerBlock,
-            cell.dominantFace(), 0.5F, 0.5F, 0.5F);
-        return ClientSmokeFlowField.INSTANCE.request(level, anchor, level.getGameTime());
     }
 
     /**
@@ -318,6 +380,9 @@ public final class FireWorldRenderer {
         return horizontalDistance - Math.max(0.0, supportRadius) <= reach;
     }
 
+    /** Glass, leaves and partial silhouettes must not hide an entire fire volume. */
+    static boolean opaqueForFireCulling(final BlockState state) { return state.isSolidRender(); }
+
     private static CellPlan filteredPlan(final CellPlan source,
         final boolean flames, final boolean smoke) {
         return new CellPlan(flames ? source.flames() : List.of(),
@@ -330,34 +395,32 @@ public final class FireWorldRenderer {
         RenderFrame frame = currentFrame;
         if (frame == RenderFrame.EMPTY || (frame.cells().isEmpty() && frame.embers().isEmpty()))
             return;
-        PoseStack poseStack = context.poseStack();
-        if (poseStack == null) return;
-        if (frame.cpuFlames()) context.submitNodeCollector().submitCustomGeometry(poseStack,
-            WarheadRenderPipelines.FIREBALL_HOT,
-            (pose, buffer) -> FireParticleRenderer.renderFlames(pose, buffer,
-                frame.gameTime(), frame.cells(), frame.cameraOrientation()));
-        if (frame.cpuFlames()) context.submitNodeCollector().submitCustomGeometry(poseStack,
-            SurfaceFireRenderPipelines.FLAMES,
-            (pose, buffer) -> FireParticleRenderer.renderFlames(pose, buffer,
-                frame.gameTime(), frame.cells(), frame.cameraOrientation(), true));
-        if (frame.cpuEmbers() && !frame.embers().isEmpty())
-            context.submitNodeCollector().submitCustomGeometry(poseStack,
-                WarheadRenderPipelines.FIREBALL_HOT,
-                (pose, buffer) -> FireParticleRenderer.renderFirebrands(pose, buffer,
-                    frame.gameTime(), frame.embers(), frame.cameraOrientation()));
-        if (frame.cpuEmbers()) context.submitNodeCollector().submitCustomGeometry(poseStack,
-            WarheadRenderPipelines.FIREBALL_COOL,
-            (pose, buffer) -> FireParticleRenderer.renderEmbers(pose, buffer,
-                frame.gameTime(), frame.cells(), frame.cameraOrientation()));
-        if (frame.cpuSmoke()) context.submitNodeCollector().submitCustomGeometry(poseStack,
-            WarheadRenderPipelines.GROUND_DUST,
-            (pose, buffer) -> FireParticleRenderer.renderSmoke(pose, buffer,
-                frame.gameTime(), frame.cells(), frame.cameraOrientation()));
-        if (frame.cpuSmoke() && !frame.embers().isEmpty())
-            context.submitNodeCollector().submitCustomGeometry(poseStack,
-                WarheadRenderPipelines.GROUND_DUST,
-                (pose, buffer) -> FireParticleRenderer.renderFirebrandSmoke(pose, buffer,
-                    frame.gameTime(), frame.embers(), frame.cameraOrientation()));
+        Vec3 cameraPosition = context.levelState().cameraRenderState.pos;
+        WorldEffectParticles particles = WorldEffectParticles.batch(frame.cameraOrientation(), cameraPosition);
+        particles.add(PARTICLE_POSE, WorldEffectParticles.FLAME, (pose, buffer) -> {
+            frame.budget().reset();
+            if (frame.cpuFlames()) FireParticleRenderer.renderFlames(pose, buffer,
+                frame.gameTime(), frame.cells(), frame.cameraOrientation(), frame.budget());
+        });
+        particles.add(PARTICLE_POSE, WorldEffectParticles.EMBER, (pose, buffer) -> {
+            if (frame.cpuEmbers()) {
+                FireParticleRenderer.renderFirebrands(pose, buffer, frame.gameTime(),
+                    frame.embers(), frame.cameraOrientation(), frame.budget());
+                FireParticleRenderer.renderEmbers(pose, buffer, frame.gameTime(),
+                    frame.cells(), frame.cameraOrientation(), frame.budget());
+            }
+        });
+        particles.add(PARTICLE_POSE, WorldEffectParticles.SMOKE, (pose, buffer) -> {
+            if (frame.cpuSmoke()) {
+                FireParticleRenderer.renderSmoke(pose, buffer, frame.gameTime(),
+                    frame.cells(), frame.cameraOrientation(), frame.budget());
+                FireParticleRenderer.renderFirebrandSmoke(pose, buffer, frame.gameTime(),
+                    frame.embers(), frame.cameraOrientation(), frame.budget());
+            }
+            var stats = frame.budget().stats();
+            lastDrawStats = new FireDrawStats(stats.flames(), stats.smoke(), stats.embers(),
+                stats.offscreen(), stats.overdrawRejected());
+        });
     }
 
     private static FireFieldBuilder field(final Map<Long, FireFieldBuilder> fields,
@@ -373,6 +436,9 @@ public final class FireWorldRenderer {
     }
 
     public static FireRenderStats debugStats() { return lastStats; }
+    public static FireDrawStats drawStats() { return lastDrawStats; }
+    public record FireDrawStats(int flames, int smoke, int embers,
+        int offscreen, int overdrawRejected) { }
 
     public record FireRenderStats(int sourceHosts, int aggregatedCells,
         int visibleCells, int cpuFlameCards, int cpuSmokeCards, int reusedPlans) {
@@ -431,15 +497,17 @@ public final class FireWorldRenderer {
     }
 
     record FireRenderCell(FireVisualCell cell, CellPlan plan, Vec3 relativeCentroid,
-        Vec3 wind, SmokeFlow smokeFlow, double distance,
+        Vec3 wind, SmokeFlow[] flameFlows, SmokeFlow[] smokeFlows, double distance,
         double projectedCellDiameter, Vec3 cameraPosition,
         float flameWeight, float smokeWeight, float closeDetail,
         ClientFireVisualManager.WindHistory windHistory) {
-        double windDisplacementX(final double from, final double to) {
-            return windHistory.displacementX(from, to);
+        SmokeFlow flameFlow(int index) { return flow(flameFlows, index); }
+        SmokeFlow smokeFlow(int index) { return flow(smokeFlows, index); }
+        private static SmokeFlow flow(SmokeFlow[] flows, int index) {
+            return flows == null || flows[index] == null ? SmokeFlow.OPEN : flows[index];
         }
-        double windDisplacementZ(final double from, final double to) {
-            return windHistory.displacementZ(from, to);
+        void windDisplacementXZ(final double from, final double to, final double[] result) {
+            windHistory.displacementXZ(from, to, result);
         }
     }
     record FireRenderEmber(Vec3 relativePosition, Vec3 velocity, float intensity,
@@ -449,9 +517,9 @@ public final class FireWorldRenderer {
     record FireRenderEmberTrail(Vec3 relativePosition, Vec3 wind, long gameTime) { }
     private record RenderFrame(double gameTime, Quaternionf cameraOrientation,
         List<FireRenderCell> cells, List<FireRenderEmber> embers,
-        boolean cpuFlames, boolean cpuSmoke, boolean cpuEmbers) {
+        boolean cpuFlames, boolean cpuSmoke, boolean cpuEmbers, FireFrameBudget budget) {
         private static final RenderFrame EMPTY = new RenderFrame(0.0, new Quaternionf(),
-            List.of(), List.of(), false, false, false);
+            List.of(), List.of(), false, false, false, null);
     }
 
     private record CameraProjection(Vec3 position, Matrix4f viewProjection,
@@ -483,8 +551,8 @@ public final class FireWorldRenderer {
     /** Coarse cached world-occlusion probes; depth testing owns partial cells. */
     private static final class FireOcclusionCache {
         private static final int CELL_SIZE = 8;
-        private static final int PROBES_PER_FRAME = 12;
-        private static final long CACHE_TICKS = 8L;
+        private static final int PROBES_PER_FRAME = 96;
+        private static final long CACHE_TICKS = 40L;
         private final Map<Long, CachedOcclusion> cells = new HashMap<>();
         private ClientLevel cachedLevel;
         private long cameraCell = Long.MIN_VALUE;
@@ -493,9 +561,8 @@ public final class FireWorldRenderer {
 
         private void begin(final ClientLevel level, final Vec3 camera, final long now) {
             long nextCameraCell = BlockPos.asLong(
-                Math.floorDiv((int) Math.floor(camera.x), 4),
-                Math.floorDiv((int) Math.floor(camera.y), 4),
-                Math.floorDiv((int) Math.floor(camera.z), 4));
+                (int)Math.floor(camera.x * 2), (int)Math.floor(camera.y * 2),
+                (int)Math.floor(camera.z * 2));
             if (cachedLevel != level || cameraCell != nextCameraCell) {
                 cells.clear(); cachedLevel = level; cameraCell = nextCameraCell;
             }
@@ -505,9 +572,42 @@ public final class FireWorldRenderer {
                 cells.entrySet().removeIf(entry -> entry.getValue().expiresAt() < now);
         }
 
+        private boolean visibleVolume(final ClientLevel level, final Vec3 camera,
+            final FireVisualCell cell, final boolean smoke, final double rise) {
+            long key = mix(cell.id() ^ ((long)cell.band().ordinal() << 48)
+                ^ (smoke ? 0x534D4F4B45L : 0x464C414D45L));
+            CachedOcclusion cached = cells.get(key);
+            if (cached != null && cached.expiresAt() >= gameTick) return cached.visible();
+            if (probesRemaining < 9) return true;
+            Vec3 center = cell.centroid().add(0, rise * 0.5, 0);
+            double halfX = cell.extents().x + (smoke ? 1.2 : 0.7);
+            double halfZ = cell.extents().z + (smoke ? 1.2 : 0.7);
+            if (Math.abs(camera.x - center.x) <= halfX
+                && Math.abs(camera.z - center.z) <= halfZ
+                && Math.abs(camera.y - center.y) <= rise * 0.5 + 0.5) return true;
+            // Require every corner and the center to be blocked. A flame above
+            // a low wall, or smoke escaping a roof, remains eligible.
+            for (int sample = 0; sample < 9; sample++) {
+                Vec3 point = sample == 0 ? center : new Vec3(
+                    center.x + ((sample - 1 & 1) == 0 ? -halfX : halfX),
+                    cell.centroid().y + ((sample - 1 & 2) == 0 ? 0.15 : rise),
+                    center.z + ((sample - 1 & 4) == 0 ? -halfZ : halfZ));
+                probesRemaining--;
+                HitResult hit = level.clip(new ClipContext(camera, point,
+                    ClipContext.Block.VISUAL, ClipContext.Fluid.NONE, CollisionContext.empty()));
+                if (!opaqueHit(level, hit)
+                    || camera.distanceTo(hit.getLocation()) + 0.25 >= camera.distanceTo(point)) {
+                    cells.put(key, new CachedOcclusion(true, gameTick + CACHE_TICKS));
+                    return true;
+                }
+            }
+            cells.put(key, new CachedOcclusion(false, gameTick + CACHE_TICKS));
+            return false;
+        }
+
         private boolean visible(final ClientLevel level, final Vec3 camera,
             final Vec3 target, final double distance) {
-            if (distance <= 32.0) return true;
+            if (distance <= 1.0) return true;
             int cellX = Math.floorDiv((int) Math.floor(target.x), CELL_SIZE);
             int cellY = Math.floorDiv((int) Math.floor(target.y), CELL_SIZE);
             int cellZ = Math.floorDiv((int) Math.floor(target.z), CELL_SIZE);
@@ -521,11 +621,16 @@ public final class FireWorldRenderer {
                 ClipContext.Block.VISUAL, ClipContext.Fluid.NONE,
                 CollisionContext.empty()));
             double cellRadius = Math.sqrt(3.0) * CELL_SIZE * 0.5;
-            boolean result = hit.getType() == HitResult.Type.MISS
+            boolean result = !opaqueHit(level, hit)
                 || camera.distanceTo(hit.getLocation()) + cellRadius
                     >= camera.distanceTo(cellCenter);
             cells.put(key, new CachedOcclusion(result, gameTick + CACHE_TICKS));
             return result;
+        }
+
+        private static boolean opaqueHit(final ClientLevel level, final HitResult hit) {
+            return hit instanceof BlockHitResult block && hit.getType() != HitResult.Type.MISS
+                && opaqueForFireCulling(level.getBlockState(block.getBlockPos()));
         }
     }
 

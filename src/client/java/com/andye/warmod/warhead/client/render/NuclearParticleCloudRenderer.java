@@ -1,7 +1,11 @@
 package com.andye.warmod.warhead.client.render;
 
+import com.andye.warmod.warhead.WarheadVisualMath;
+
 import com.andye.warmod.warhead.WarheadPayloadType;
+import com.andye.warmod.warhead.NuclearCloudDynamics;
 import com.andye.warmod.warhead.client.WarheadClientVisualProfile;
+import com.andye.warmod.particle.SortedParticleQuads;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import java.util.Arrays;
@@ -32,6 +36,20 @@ public final class NuclearParticleCloudRenderer {
     private static final Map<Long, Field> FIELDS = new LinkedHashMap<>(16, 0.75F, true);
 
     private NuclearParticleCloudRenderer() { }
+
+    public static synchronized void resetField(final long seed) {
+        FIELDS.remove(seed);
+    }
+
+    /** A single sorted cloud pass lets cooler foreground billows occlude hot gas. */
+    public static void renderCloud(final PoseStack.Pose pose, final VertexConsumer buffer,
+        final double age, final float visualScale, final WarheadClientVisualProfile profile,
+        final long seed, final WarheadMesh.Lod lod,
+        final List<? extends NuclearCloudSource> sources, final Quaternionf camera,
+        final Vec3 wind) {
+        if (!valid(profile, age)) return;
+        field(seed, visualScale, sources).render(pose, buffer, age, lod, camera, profile, wind, Pass.CLOUD);
+    }
 
     public static void renderPlasmaCore(final PoseStack.Pose pose, final VertexConsumer buffer,
         final double age, final float visualScale, final WarheadClientVisualProfile profile,
@@ -201,8 +219,8 @@ public final class NuclearParticleCloudRenderer {
         float nz = cosPhi * Mth.sin(theta);
         buffer.addVertex(pose, centerX + nx * radius, centerY + ny * radius,
                 centerZ + nz * radius)
-            .setColor(red, green, blue, alpha).setUv(u, v)
-            .setOverlay(0).setLight(0xF000F0).setNormal(pose, nx, ny, nz);
+            .setColor(red, green, blue, alpha).setUv(WarheadRenderPipelines.blastU(u, 2), v)
+            .setOverlay(0x000A0000).setLight(0xF000F0).setNormal(pose, nx, ny, nz);
     }
 
     private static void renderPlasmaHalo(final PoseStack.Pose pose,
@@ -232,7 +250,7 @@ public final class NuclearParticleCloudRenderer {
         int spawnedSimulatedParticlesPerTick, int culledSimulatedParticles,
         int activeFields) { }
 
-    private enum Pass { HOT_FIRE, COOL_FIRE, SMOKE }
+    private enum Pass { HOT_FIRE, COOL_FIRE, SMOKE, CLOUD }
 
     private static final class Field {
         private static final byte REGION_FIREBALL = 0;
@@ -276,6 +294,7 @@ public final class NuclearParticleCloudRenderer {
         private final int[] hotBucket = new int[CAPACITY];
         private final int[] coolBucket = new int[CAPACITY];
         private final int[] smokeBucket = new int[CAPACITY];
+        private final int[] cloudBucket = new int[CAPACITY];
         private final int[] ordered = new int[CAPACITY];
         private final int[] binCounts = new int[DEPTH_BINS];
         private final int[] binOffsets = new int[DEPTH_BINS];
@@ -291,6 +310,10 @@ public final class NuclearParticleCloudRenderer {
         private int hotCount;
         private int coolCount;
         private int smokeCount;
+        private int cloudCount;
+        private final float[] billows = new float[65];
+        private float drawRetention = 1.0F;
+        private float bucketQuality = Float.NaN;
 
         private Field(final long seed, final float scale,
             final List<? extends NuclearCloudSource> sources) {
@@ -407,11 +430,13 @@ public final class NuclearParticleCloudRenderer {
             } else {
                 float angle = unit(random, 1) * Mth.TWO_PI;
                 float radialFraction = Mth.sqrt(unit(random, 2));
-                float radial = radialFraction * capR;
+                float shape = NuclearCloudDynamics.billow(angle + Math.PI, tick, seed);
+                float radial = radialFraction * capR * (1.0F + shape * 0.22F);
                 float shell = signed(random, 3);
                 px = Mth.cos(angle) * radial;
                 pz = Mth.sin(angle) * radial;
-                py = capY + shell * capD * (0.34F + 0.66F * radialFraction);
+                py = capY + shape * capD * 0.72F
+                    + shell * capD * (0.34F + 0.66F * radialFraction);
                 if (choice < 0.72F) initialRegion = REGION_CAP;
                 else if (shell < -0.24F) initialRegion = REGION_UNDER_CAP;
                 else initialRegion = REGION_OUTER_CURL;
@@ -425,6 +450,9 @@ public final class NuclearParticleCloudRenderer {
                     : 0.06F + unit(random, 4) * 0.38F;
                 particleRadius = (1.35F + unit(random, 5) * 1.70F)
                     * Mth.lerp(radialFraction, 1.42F, 0.84F);
+            }
+            if (initialRegion != REGION_BASE && initialRegion != REGION_STEM) {
+                heat *= (float) Math.exp(-tick / 520.0);
             }
             int slot = spawn(initialRegion, px, py, pz, vx, vy, vz, heat,
                 particleRadius, 1_700 + Math.floorMod((int) random, 2_400), (int) random);
@@ -440,6 +468,7 @@ public final class NuclearParticleCloudRenderer {
             hotCount = 0;
             coolCount = 0;
             smokeCount = 0;
+            cloudCount = 0;
         }
 
         private void emit(final int tick) {
@@ -608,26 +637,17 @@ public final class NuclearParticleCloudRenderer {
         }
 
         private float capCenterY(final int tick) {
-            /* Start attached to the rising feed instead of placing a small detached
-               mushroom above it. The first phase is intentionally quicker, so the
-               cap and stem read as one evolving cloud rather than a delayed dome. */
-            float launch = craterRadius * 0.20F;
-            float early = Math.min(tick, 150) * (0.33F + 0.055F * yield);
-            float late = Mth.sqrt(Math.max(0.0F, tick - 150.0F))
-                * (1.82F + 0.36F * yield);
-            return launch + early + late;
+            /* The column, cap and visibility bounds share one buoyant rise curve. */
+            return NuclearCloudDynamics.capHeight(tick, scale);
         }
 
         private float capRadius(final int tick) {
-            /* A near-zero initial cap prevents the isolated launch dome. Its shorter
-               ramp still reaches the mature mushroom sooner than the previous curve. */
-            float growth = Mth.sqrt(Mth.clamp(tick / 520.0F, 0.0F, 1.0F));
-            float mature = 24.0F + 44.0F * yield;
-            return mature * (0.025F + 0.975F * growth);
+            /* Expansion eases continuously without reaching an abrupt mature-size cap. */
+            return NuclearCloudDynamics.capRadius(tick, scale);
         }
 
         private float capDepth(final int tick) {
-            return capRadius(tick) * (0.46F + 0.07F * yield);
+            return NuclearCloudDynamics.capDepth(tick, scale);
         }
 
         private float stemRadius(final int tick) {
@@ -641,6 +661,13 @@ public final class NuclearParticleCloudRenderer {
             float capR = capRadius(tick);
             float capD = capDepth(tick);
             float stemR = stemRadius(tick);
+            for (int sector = 0; sector <= 64; sector++) {
+                billows[sector] = NuclearCloudDynamics.billow(
+                    sector * Math.PI * 2.0 / 64.0, tick, seed);
+            }
+            float riseRate = capY - capCenterY(Math.max(0, tick - 1));
+            // Retain the heat of existing parcels during expansion.
+            float heatLoss = .39F + .61F * smoothstep((tick - 70) / 84F);
             int activePosition = 0;
             while (activePosition < activeCount) {
                 int index = activeSlots[activePosition];
@@ -660,6 +687,12 @@ public final class NuclearParticleCloudRenderer {
                 float radialZ = z[index] * inverseRadial;
                 float tangentX = -radialZ;
                 float tangentZ = radialX;
+                float sectorPosition = (float) ((Math.atan2(radialZ, radialX) + Math.PI)
+                    * 64.0 / (Math.PI * 2.0));
+                int sector = Math.min(63, (int) sectorPosition);
+                float billow = Mth.lerp(sectorPosition - sector, billows[sector], billows[sector + 1]);
+                float localCapY = capY + billow * capD * 0.72F;
+                float localCapR = capR * (1.0F + billow * 0.22F);
                 long turbulenceSeed = mix(((long) particleSeed[index] << 32)
                     ^ tick * 0x9E3779B97F4A7C15L);
                 float turbulence = signed(turbulenceSeed, 0);
@@ -681,8 +714,9 @@ public final class NuclearParticleCloudRenderer {
                             + turbulence * 0.0017F;
                         velocityZ[index] += -radialZ * (0.020F + radial * 0.0012F)
                             + crossTurbulence * 0.0017F;
-                        velocityY[index] += 0.012F + temperature[index] * 0.013F;
-                        if (y[index] >= capY - capD * 0.18F
+                        velocityY[index] += (0.012F + temperature[index] * 0.013F)
+                            * (0.84F + unit(particleSeed[index], 19) * 0.44F);
+                        if (y[index] >= localCapY - capD * 0.18F
                             + signed(particleSeed[index], 2) * capD * 0.15F) {
                             region[index] = REGION_CAP;
                             velocityY[index] = Math.max(velocityY[index], 0.09F);
@@ -695,9 +729,9 @@ public final class NuclearParticleCloudRenderer {
                         velocityZ[index] += radialZ * (0.024F + 0.012F * yield)
                             + tangentZ * signed(particleSeed[index], 4) * 0.0018F
                             + crossTurbulence * 0.0020F;
-                        velocityY[index] += (capY - y[index]) * 0.0030F;
+                        velocityY[index] += (localCapY - y[index]) * 0.0030F + riseRate * 0.045F;
                         velocityY[index] *= 0.958F;
-                        if (radial >= capR * (0.78F + unit(particleSeed[index], 5) * 0.18F)) {
+                        if (radial >= localCapR * (0.78F + unit(particleSeed[index], 5) * 0.18F)) {
                             region[index] = REGION_OUTER_CURL;
                         }
                     }
@@ -706,8 +740,9 @@ public final class NuclearParticleCloudRenderer {
                             + tangentX * signed(particleSeed[index], 4) * 0.0012F;
                         velocityZ[index] += -radialZ * (0.010F + 0.004F * yield)
                             + tangentZ * signed(particleSeed[index], 4) * 0.0012F;
-                        velocityY[index] -= 0.022F + 0.006F * yield;
-                        if (y[index] <= capY - capD
+                        velocityY[index] -= (0.022F + 0.006F * yield)
+                            * (0.72F + unit(particleSeed[index], 20) * 0.64F);
+                        if (y[index] <= localCapY - capD
                             * (0.68F + unit(particleSeed[index], 6) * 0.22F)) {
                             region[index] = REGION_UNDER_CAP;
                         }
@@ -717,13 +752,9 @@ public final class NuclearParticleCloudRenderer {
                             + turbulence * 0.0015F;
                         velocityZ[index] += -radialZ * (0.029F + 0.011F * yield)
                             + crossTurbulence * 0.0015F;
-                        velocityY[index] += (capY - capD * 0.92F - y[index]) * 0.0017F;
+                        velocityY[index] += (localCapY - capD * 0.92F - y[index]) * 0.0017F;
                         if (radial <= stemR * (1.04F + unit(particleSeed[index], 7) * 0.46F)) {
                             region[index] = REGION_STEM;
-                            velocityX[index] *= 0.42F;
-                            velocityZ[index] *= 0.42F;
-                            velocityY[index] = Math.max(velocityY[index],
-                                0.28F + temperature[index] * 0.27F);
                             temperature[index] = Math.min(0.68F, temperature[index] + 0.035F);
                         }
                     }
@@ -770,7 +801,7 @@ public final class NuclearParticleCloudRenderer {
                     case REGION_BASE -> 0.00105F;
                     default -> 0.0022F;
                 };
-                cooling *= 1.0F - insulation * 0.32F;
+                cooling *= heatLoss * (1.0F - insulation * 0.32F);
                 temperature[index] = Math.max(0.0F,
                     temperature[index] - cooling * (0.80F + progress * 1.35F));
                 if (region[index] == REGION_STEM && radial < stemR * 0.62F
@@ -798,30 +829,46 @@ public final class NuclearParticleCloudRenderer {
             invalidateBuckets();
         }
 
-        private void prepareBuckets(final int tick, final WarheadMesh.Lod lod) {
-            if (bucketTick == tick && bucketLod == lod) return;
+        private boolean separatedBuckets;
+
+        private void prepareBuckets(final int tick, final WarheadMesh.Lod lod, boolean separated) {
+            float quality = WarheadRenderSettings.qualityScale();
+            if (bucketTick == tick && bucketLod == lod && bucketQuality == quality
+                && (!separated || separatedBuckets)) return;
+            separatedBuckets = separated;
             hotCount = 0;
             coolCount = 0;
             smokeCount = 0;
-            /* This field is already capped, packed, and independent of Minecraft's
-             * particle manager. Drawing every live entry is predictable (32,768
-             * billboards maximum) and avoids a hollow cloud on otherwise idle clients. */
+            cloudCount = 0;
+            // An Iris entity pass sorts again on upload and shades at full
+            // screen resolution. Fewer interior layers leave the rim intact.
+            float layers = WarheadRenderPipelines.compatibilityRendererActive()
+                ? (lod == WarheadMesh.Lod.FAR ? 0.92F : 0.64F) : 0.94F;
+            int budget = Math.round((lod == WarheadMesh.Lod.NEAR ? 16_000
+                : lod == WarheadMesh.Lod.MEDIUM ? 9_000 : 4_500) * layers * (float) Math.sqrt(quality));
+            drawRetention = Math.min(1.0F, budget / (float) Math.max(1, activeCount));
             int inspected = 0;
             for (int activePosition = 0; activePosition < activeCount; activePosition++) {
                 int index = activeSlots[activePosition];
-                /* The analytical central renderer is the single owner of the
-                   nuclear stalk. Packed particles still travel through this region
-                   physically, but are not drawn as a second, thinner column. */
-                if (region[index] == REGION_STEM) continue;
+                /* The analytical central renderer owns the stalk and ground
+                   skirt. Packed particles still travel through those regions
+                   physically without adding a second column or opaque base disk. */
+                if (region[index] == REGION_STEM || region[index] == REGION_BASE) continue;
+                if (unit(particleSeed[index], 23) > drawRetention) continue;
                 inspected++;
+                cloudBucket[cloudCount++] = index;
+                if (!separated) continue;
                 float heat = temperature[index];
-                if (heat >= 0.70F) hotBucket[hotCount++] = index;
-                else if (heat >= 0.28F) coolBucket[coolCount++] = index;
-                else smokeBucket[smokeCount++] = index;
+                // Overlapping optical weights carry the same particle through its
+                // cooling stages rather than replacing its material in one frame.
+                if (NuclearCloudDynamics.hotWeight(heat) > 0.001F) hotBucket[hotCount++] = index;
+                if (NuclearCloudDynamics.coolingWeight(heat) > 0.001F) coolBucket[coolCount++] = index;
+                if (NuclearCloudDynamics.smokeWeight(heat) > 0.001F) smokeBucket[smokeCount++] = index;
             }
             culledLastRender = Math.max(0, activeCount - inspected);
             bucketTick = tick;
             bucketLod = lod;
+            bucketQuality = quality;
         }
 
         private void render(final PoseStack.Pose pose, final VertexConsumer buffer,
@@ -830,7 +877,7 @@ public final class NuclearParticleCloudRenderer {
             final Vec3 wind, final Pass pass) {
             ensureSimulated(renderedAge);
             int tick = Math.max(0, (int) Math.floor(renderedAge));
-            prepareBuckets(tick, lod);
+            prepareBuckets(tick, lod, pass != Pass.CLOUD);
             float partial = (float) Mth.clamp(renderedAge - Math.floor(renderedAge), 0.0, 1.0);
             Basis basis = Basis.from(camera);
             int[] bucket;
@@ -839,21 +886,61 @@ public final class NuclearParticleCloudRenderer {
                 case HOT_FIRE -> { bucket = hotBucket; count = hotCount; }
                 case COOL_FIRE -> { bucket = coolBucket; count = coolCount; }
                 case SMOKE -> { bucket = smokeBucket; count = smokeCount; }
+                case CLOUD -> { bucket = cloudBucket; count = cloudCount; }
                 default -> throw new IllegalStateException("Unknown nuclear pass " + pass);
             }
-            /* Additive fire is order-independent. Sorting it twice per frame was
-               pure render-thread CPU work; translucent smoke alone needs depth order. */
+            /* The combined thermal cloud needs depth order just like ash.
+               Legacy fire-only callers do not need another field sort. */
             int[] drawOrder = bucket;
             int orderedCount = count;
-            if (pass == Pass.SMOKE) {
+            if ((pass == Pass.SMOKE || pass == Pass.CLOUD) && !(buffer instanceof SortedParticleQuads)
+                && !WarheadRenderPipelines.compatibilityRendererActive()) {
                 orderedCount = depthOrder(bucket, count, basis.normal);
                 drawOrder = ordered;
             }
+            float envelopeRadius = capRadius(tick);
+            float expansion = WarheadVisualMath.fireballExpansion(renderedAge, scale);
+            float envelopeHeight = capCenterY(tick);
+            float envelopeDepth = Math.max(1.0F, capDepth(tick));
+            float dissipating = (float) BlastCloudRenderer.dissipationProgress(profile, renderedAge);
+            // Heavy columns roll outwards into a wider canopy as the cap cools.
+            float body = NuclearCloudDynamics.bodyRadius(renderedAge, scale);
+            float crown = smoothstep(((float)renderedAge - 75) / 245);
+            float release = NuclearCloudDynamics.canopyRelease(renderedAge, scale);
+            float curl = 0.38F * smoothstep(((float)renderedAge - 45) / 160) + 0.62F * release;
+            float eddyScale = 4.3F / Math.max(8.0F, envelopeRadius);
+            float turbulencePhase = (seed & 255) * 0.02454F + (float)renderedAge * 0.006F;
+            float loft = release * smoothstep(((float) renderedAge - 70.0F) / 260.0F)
+                * Mth.clamp((scale - 1.82F) / 1.73F, 0.0F, 1.0F);
+            float spread = (1.0F + smoothstep(dissipating) * 0.42F) * (1.0F + loft * 0.20F);
+            float lateRise = (float) profile.maximumCloudHeight() * 0.055F * smoothstep(dissipating);
+            Vec3 capDrift = BlastCloudRenderer.windOffset(BlastCloudFlowRole.CAP_CORE,
+                profile, renderedAge, wind);
+            Vec3 rimDrift = BlastCloudRenderer.windOffset(BlastCloudFlowRole.CAP_ROLLING_RIM,
+                profile, renderedAge, wind);
+            float cooling = NuclearCloudDynamics.cloudCooling(renderedAge, scale);
+            float energy = BlastRadiance.intensity(renderedAge, true);
+            float quench = smoothstep(((float)renderedAge - 58) / 76);
+            float foldPhase = turbulencePhase + (float)renderedAge * 0.004F;
+            float inverse = 1 / Math.max(8, body);
+            float coverage = (float)Math.pow(drawRetention, -0.35);
+            // Keep the same population through cooling, but gather the
+            // diffuse tips back onto the rolling canopy as it fills out.
+            float mantle = NuclearCentralColumnRenderer.crownWeight(renderedAge, scale);
+            float layerScale = WarheadRenderPipelines.compatibilityRendererActive() ? 0.86F : 1;
+            float fade = smoothstep((float) ((profile.totalImpactLifetimeTicks() - renderedAge) / 900.0));
             for (int position = 0; position < orderedCount; position++) {
                 int index = drawOrder[position];
                 int life = lifetime[index] & 0xFFFF;
                 float progress = (particleAge[index] & 0xFFFF) / (float) Math.max(1, life);
-                float alpha = alpha(pass, progress, temperature[index]);
+                float heat = temperature[index];
+                if (pass == Pass.CLOUD) {
+                    float loss = (region[index] == REGION_UNDER_CAP ? 0.60F : 0.80F)
+                        + 0.15F * unit(particleSeed[index], 11);
+                    heat *= 1.0F - cooling * loss;
+                }
+                float smoke = NuclearCloudDynamics.smokeWeight(heat);
+                float alpha = alpha(pass, progress, heat, smoke) * fade;
                 if (alpha <= 0.004F) continue;
                 float px = Mth.lerp(partial, previousX[index], x[index]);
                 float py = Mth.lerp(partial, previousY[index], y[index]);
@@ -861,9 +948,9 @@ public final class NuclearParticleCloudRenderer {
                 /* Deterministic render-space turbulence breaks up the spherical cap
                    without increasing the simulated population or allocating per frame. */
                 float noiseAmplitude = switch (region[index]) {
-                    case REGION_CAP -> 1.15F;
-                    case REGION_OUTER_CURL -> 1.55F;
-                    case REGION_UNDER_CAP -> 1.30F;
+                    case REGION_CAP -> 3.4F;
+                    case REGION_OUTER_CURL -> 5.2F;
+                    case REGION_UNDER_CAP -> 3.8F;
                     case REGION_STEM -> 0.62F;
                     default -> 0.34F;
                 };
@@ -878,28 +965,80 @@ public final class NuclearParticleCloudRenderer {
                     * noiseAmplitude * 0.30F;
                 if (region[index] == REGION_CAP || region[index] == REGION_OUTER_CURL
                     || region[index] == REGION_UNDER_CAP) {
-                    double dissipating = BlastCloudRenderer.dissipationProgress(profile,
-                        renderedAge);
-                    float spread = (float) (1.0 + smoothstep((float) dissipating) * 0.42);
-                    px *= spread;
-                    pz *= spread;
-                    py += (float) (profile.maximumCloudHeight() * 0.055
-                        * smoothstep((float) dissipating));
-                    Vec3 drift = BlastCloudRenderer.windOffset(
-                        region[index] == REGION_OUTER_CURL
-                            ? BlastCloudFlowRole.CAP_ROLLING_RIM
-                            : BlastCloudFlowRole.CAP_CORE,
-                        profile, renderedAge, wind);
+                    // Sample a moving field in cloud space. Neighbours rise and
+                    // roll together even as individual particles are replaced.
+                    float eddy = Mth.sin(px * eddyScale + turbulencePhase)
+                        * Mth.cos(pz * eddyScale * 1.37F - turbulencePhase * 0.63F);
+                    float swell = spread * (1 + 0.16F * eddy * curl);
+                    swell *= 1 - 0.075F * mantle;
+                    px *= swell;
+                    pz *= swell;
+                    py += envelopeDepth * 0.37F * curl * eddy;
+                    py += lateRise + (envelopeHeight - py) * loft * 0.16F;
+                    Vec3 drift = region[index] == REGION_OUTER_CURL ? rimDrift : capDrift;
                     px += (float) drift.x;
                     pz += (float) drift.z;
                 }
-                Colour colour = colour(temperature[index], progress, particleSeed[index], pass,
-                    region[index]);
-                float drawRadius = radius[index] * renderScale(index, tick, pass);
-                int light = pass == Pass.SMOKE ? 0x900090
-                    : heatLight(temperature[index]);
+                // Expansion and cooling have independent clocks. Keep
+                // the silhouette supported as the hot parcels turn to ash.
+                float incandescent = expansion * NuclearCloudDynamics.hotWeight(heat);
+                float height = Math.max(0, py - craterFloor);
+                float expansionWeight = (1 - crown) * smoothstep((float)renderedAge / 38)
+                    * (1 - smoothstep((height / craterRadius - 1.35F) * 0.45F));
+                float widening = 1 + 0.51F * expansionWeight;
+                px *= widening;
+                pz *= widening;
+                py += height * 0.61F * expansionWeight;
+                // Outlying curled
+                // particles gradually diffuse rather than orbiting as beads.
+                float reach = Mth.sqrt(px * px + pz * pz);
+                float overhead = (py - envelopeHeight) / Math.max(body * 0.65F, envelopeDepth);
+                float stray = Math.max(reach / body - 1.27F + 0.12F * mantle,
+                    overhead - 0.80F + 0.16F * mantle);
+                alpha *= 1 - crown * smoothstep(stray / 0.49F);
+                if (alpha < 0.004F) continue;
+                // Work in the moving cloud's frame. Cool whole folds into
+                // soot, retaining narrow luminous channels between them.
+                float fold = 0;
+                if (pass == Pass.CLOUD && quench > 0) {
+                    fold = BlastRadiance.soot(px * inverse, (py - envelopeHeight) * inverse,
+                        pz * inverse, foldPhase);
+                    float contrast = smoothstep((fold - 0.26F) / 0.58F);
+                    float vein = energy * smoothstep((0.55F - fold) * 2.2F);
+                    heat = Mth.lerp(quench, heat,
+                        Math.max(heat * (1 - 0.84F * contrast), vein * 0.94F));
+                    smoke = NuclearCloudDynamics.smokeWeight(heat);
+                }
+                int colour = colour(heat, progress, particleSeed[index], pass, region[index], smoke);
+                float sootWeight = pass == Pass.CLOUD ? smoke : pass == Pass.SMOKE ? 1.0F : 0.0F;
+                float volumeLight = Mth.clamp(0.87F
+                    + (py - envelopeHeight) / envelopeDepth * 0.14F
+                    + (px - pz) / Math.max(1.0F, envelopeRadius) * 0.09F, 0.62F, 1.12F);
+                float shading = Mth.lerp(sootWeight, 1.0F, volumeLight);
+                float drawRadius = radius[index] * renderScale(index, tick, pass, envelopeRadius, sootWeight)
+                    * (1.0F + sootWeight * 0.22F * loft + 0.44F * expansionWeight) * coverage * layerScale;
+                int light = heatLight(heat, sootWeight);
+                if (pass == Pass.CLOUD) {
+                    float scattered = BlastRadiance.scatter(energy, px, py - envelopeHeight * 0.45F,
+                        pz, craterRadius, unit(particleSeed[index], 23)) * sootWeight;
+                    float shadow = quench * fold * sootWeight;
+                    scattered *= 1 - 0.91F * shadow;
+                    shading *= 1 - shadow * (0.61F - 0.16F * crown);
+                    // The bright edge belongs to a shared billow. Unrelated
+                    // pale specks across its face flatten the creases.
+                    float ash = mantle * sootWeight;
+                    shading *= 1 - 0.23F * ash;
+                    drawRadius *= 1 + 0.13F * ash;
+                    colour = BlastRadiance.warm(colour, scattered);
+                    light = BlastRadiance.light(light, scattered);
+                    float radiant = NuclearCloudDynamics.hotWeight(heat) * (1 - cooling);
+                    shading *= 1.0F + 0.30F * radiant + 0.16F * incandescent;
+                    alpha = Math.min(1, alpha * (1.22F + 0.48F * radiant));
+                }
                 billboard(pose, buffer, px, py, pz, drawRadius, rotation[index],
-                    colour.red, colour.green, colour.blue, alpha, light, basis);
+                    Mth.clamp((int) ((colour >>> 16 & 255) * shading), 0, 255),
+                    Mth.clamp((int) ((colour >>> 8 & 255) * shading), 0, 255),
+                    Mth.clamp((int) ((colour & 255) * shading), 0, 255), alpha, light, basis);
             }
         }
 
@@ -941,7 +1080,8 @@ public final class NuclearParticleCloudRenderer {
             return count;
         }
 
-        private float renderScale(final int index, final int tick, final Pass pass) {
+        private float renderScale(final int index, final int tick, final Pass pass,
+            final float envelopeRadius, final float sootWeight) {
             float radial = Mth.sqrt(x[index] * x[index] + z[index] * z[index]);
             float density;
             if (region[index] == REGION_FIREBALL) {
@@ -953,14 +1093,16 @@ public final class NuclearParticleCloudRenderer {
             } else if (region[index] == REGION_BASE) {
                 density = 1.30F;
             } else {
-                float normalized = Mth.clamp(radial / Math.max(1.0F, capRadius(tick)), 0.0F, 1.0F);
+                float normalized = Mth.clamp(radial / Math.max(1.0F, envelopeRadius), 0.0F, 1.0F);
                 density = Mth.lerp(normalized, 2.18F, 0.92F);
                 if (region[index] == REGION_OUTER_CURL) density *= 0.90F;
                 if (region[index] == REGION_UNDER_CAP) density *= 1.24F;
             }
             /* Generous card overlap makes the fully retained field read as one dense,
                rolling volume instead of thousands of disconnected billboards. */
-            if (pass == Pass.SMOKE) density *= 2.04F;
+            if (pass == Pass.CLOUD) density *= Mth.lerp(
+                sootWeight, 1.76F, 2.04F);
+            else if (pass == Pass.SMOKE) density *= 2.04F;
             else if (region[index] == REGION_STEM) density *= 1.86F;
             else if (region[index] == REGION_CAP || region[index] == REGION_UNDER_CAP) {
                 density *= 1.76F;
@@ -969,85 +1111,68 @@ public final class NuclearParticleCloudRenderer {
         }
 
         private static float alpha(final Pass pass, final float progress,
-            final float heat) {
+            final float heat, final float smoke) {
             float fadeIn = smoothstep(Mth.clamp(progress / 0.018F, 0.0F, 1.0F));
             float remaining = Mth.clamp(1.0F - progress, 0.0F, 1.0F);
-            float fadeOut = (float) Math.pow(remaining, pass == Pass.SMOKE ? 0.74F : 0.58F);
-            return switch (pass) {
-                case HOT_FIRE -> Mth.clamp(0.99F * fadeIn * fadeOut
-                    * (0.76F + heat * 0.24F), 0.0F, 0.99F);
-                case COOL_FIRE -> Mth.clamp(0.88F * fadeIn * fadeOut, 0.0F, 0.92F);
-                case SMOKE -> Mth.clamp(0.86F * fadeIn * fadeOut
-                    * (0.86F + (1.0F - heat) * 0.14F), 0.0F, 0.92F);
-            };
+            float opacity = 0.0F;
+            if (smoke < 1.0F && pass != Pass.SMOKE) {
+                float hot = NuclearCloudDynamics.hotWeight(heat);
+                float fire = pass == Pass.COOL_FIRE ? 0.0F : hot * 0.99F * (0.76F + heat * 0.24F);
+                if (pass != Pass.HOT_FIRE) fire += (1.0F - hot) * (1.0F - smoke) * 0.88F;
+                opacity = fire * (float) Math.pow(remaining, 0.58F);
+            }
+            if (smoke > 0.0F && (pass == Pass.CLOUD || pass == Pass.SMOKE)) {
+                opacity += smoke * 0.86F * (1.0F - heat * 0.14F) * (float) Math.pow(remaining, 0.74F);
+            }
+            return fadeIn * opacity;
         }
 
-        private static int heatLight(final float heat) {
-            if (heat >= 0.58F) return 0xF000F0;
-            if (heat >= 0.42F) return 0xD000D0;
-            return 0xB000B0;
+        private static int heatLight(final float heat, final float sootWeight) {
+            float emission = smoothstep((heat - 0.24F) / 0.46F) * (1 - sootWeight);
+            int block = Mth.lerpInt(emission, 32, 240);
+            int sky = Mth.lerpInt(emission, 192, 240);
+            return sky << 16 | block;
         }
 
-        private static Colour colour(final float temperature, final float progress,
-            final int seed, final Pass pass, final byte particleRegion) {
+        private static int colour(final float temperature, final float progress,
+            final int seed, final Pass pass, final byte particleRegion, final float mix) {
+            if (pass == Pass.CLOUD) {
+                if (mix <= 0.0F) return colour(temperature, progress, seed, Pass.COOL_FIRE, particleRegion, mix);
+                int smoke = colour(temperature, progress, seed, Pass.SMOKE, particleRegion, mix);
+                if (mix >= 1.0F) return smoke;
+                int fire = colour(temperature, progress, seed, Pass.COOL_FIRE, particleRegion, mix);
+                return rgb(Mth.lerpInt(mix, fire >>> 16 & 255, smoke >>> 16 & 255),
+                    Mth.lerpInt(mix, fire >>> 8 & 255, smoke >>> 8 & 255),
+                    Mth.lerpInt(mix, fire & 255, smoke & 255));
+            }
             float heat = Mth.clamp(temperature, 0.0F, 1.0F);
-            if (pass == Pass.SMOKE || heat < 0.28F) {
-                int variation = Math.floorMod(seed, 58);
+            if (pass == Pass.SMOKE) {
+                int variation = Math.floorMod(seed, 24);
                 int ageDarkening = (int) (progress * 42.0F);
                 int base = switch (particleRegion) {
                     case REGION_BASE -> 46;
-                    case REGION_STEM -> 58;
-                    case REGION_UNDER_CAP -> 96;
-                    case REGION_OUTER_CURL -> 132;
-                    case REGION_CAP -> 154;
+                    case REGION_STEM -> 46;
+                    case REGION_UNDER_CAP -> 69;
+                    case REGION_OUTER_CURL -> 98;
+                    case REGION_CAP -> 117;
                     default -> 78;
                 };
-                /* Sparse pale billboards create sunlit/ash-grey structure throughout
-                   the cap, instead of making the entire mushroom uniformly white. */
-                if (particleRegion == REGION_CAP
-                    && Math.floorMod(seed >>> 12, 3) == 0) base += 66;
-                if (particleRegion == REGION_OUTER_CURL
-                    && Math.floorMod(seed >>> 15, 5) == 0) base += 54;
+                // The rolling crown supplies directional highlights.
                 if (particleRegion == REGION_BASE && progress < 0.34F) base -= 14;
                 int tone = Mth.clamp(base - ageDarkening + variation, 20, 244);
                 int greyShift = Math.floorMod(seed >>> 8, 13) - 6;
-                return new Colour(Mth.clamp(tone + greyShift, 18, 244),
+                return rgb(Mth.clamp(tone + greyShift, 18, 244),
                     Mth.clamp(tone, 18, 244),
                     Mth.clamp(tone - greyShift, 18, 244));
             }
-            if ((particleRegion == REGION_STEM || particleRegion == REGION_UNDER_CAP)
-                && heat > 0.50F && Math.floorMod(seed >>> 18, 7) == 0) {
-                float redHeat = Mth.clamp((heat - 0.50F) / 0.50F, 0.0F, 1.0F);
-                return new Colour(Mth.lerpInt(redHeat, 146, 228),
-                    Mth.lerpInt(redHeat, 20, 58), Mth.lerpInt(redHeat, 16, 24));
-            }
-            if (heat > 0.86F) {
-                float t = (heat - 0.86F) / 0.14F;
-                if (heat > 0.92F && Math.floorMod(seed >>> 10, 4) == 0) {
-                    return new Colour(255, Mth.lerpInt(t, 244, 255),
-                        Mth.lerpInt(t, 178, 230));
-                }
-                return new Colour(255, Mth.lerpInt(t, 206, 246),
-                    Mth.lerpInt(t, 34, 116));
-            }
-            if (heat > 0.58F) {
-                float t = (heat - 0.58F) / 0.32F;
-                return new Colour(255, Mth.lerpInt(t, 92, 214),
-                    Mth.lerpInt(t, 12, 62));
-            }
-            /* The insulated inner stem stays a dark, emissive crimson before it
-               becomes orange. It is routed through the existing cool-fire pass. */
-            float t = (heat - 0.28F) / 0.30F;
-            if (particleRegion == REGION_STEM) {
-                return new Colour(Mth.lerpInt(t, 112, 255),
-                    Mth.lerpInt(t, 18, 92), Mth.lerpInt(t, 16, 12));
-            }
-            return new Colour(Mth.lerpInt(t, 108, 255),
-                Mth.lerpInt(t, 32, 92), Mth.lerpInt(t, 26, 12));
+            float variation = ((seed >>> 12 & 255) / 255.0F - 0.5F) * 0.18F;
+            return BlastRadiance.fire(heat + variation);
         }
     }
 
-    private record Colour(int red, int green, int blue) { }
+    private static int rgb(final int red, final int green, final int blue) {
+        return red << 16 | green << 8 | blue;
+    }
 
     private record Basis(Vector3f right, Vector3f up, Vector3f normal) {
         private static Basis from(final Quaternionf camera) {
@@ -1066,12 +1191,12 @@ public final class NuclearParticleCloudRenderer {
         float sine = Mth.sin(rotation);
         vertex(pose, buffer, centerX, centerY, centerZ, -radius, -radius,
             cosine, sine, 0.0F, 1.0F, red, green, blue, alpha, light, basis);
-        vertex(pose, buffer, centerX, centerY, centerZ, -radius, radius,
-            cosine, sine, 0.0F, 0.0F, red, green, blue, alpha, light, basis);
-        vertex(pose, buffer, centerX, centerY, centerZ, radius, radius,
-            cosine, sine, 1.0F, 0.0F, red, green, blue, alpha, light, basis);
         vertex(pose, buffer, centerX, centerY, centerZ, radius, -radius,
             cosine, sine, 1.0F, 1.0F, red, green, blue, alpha, light, basis);
+        vertex(pose, buffer, centerX, centerY, centerZ, radius, radius,
+            cosine, sine, 1.0F, 0.0F, red, green, blue, alpha, light, basis);
+        vertex(pose, buffer, centerX, centerY, centerZ, -radius, radius,
+            cosine, sine, 0.0F, 0.0F, red, green, blue, alpha, light, basis);
     }
 
     private static void vertex(final PoseStack.Pose pose,
@@ -1087,7 +1212,7 @@ public final class NuclearParticleCloudRenderer {
         float offsetZ = basis.right.z * rotatedX + basis.up.z * rotatedY;
         buffer.addVertex(pose, centerX + offsetX, centerY + offsetY, centerZ + offsetZ)
             .setColor(red, green, blue, Mth.clamp((int) (alpha * 255.0F), 0, 255))
-            .setUv(u, v).setOverlay(0).setLight(light)
+            .setUv(WarheadRenderPipelines.blastU(u, 2), v).setOverlay(0x000A0000).setLight(light)
             .setNormal(pose, basis.normal.x, basis.normal.y, basis.normal.z);
     }
 

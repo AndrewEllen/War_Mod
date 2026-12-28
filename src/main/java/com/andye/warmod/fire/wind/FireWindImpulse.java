@@ -1,6 +1,7 @@
 package com.andye.warmod.fire.wind;
 
 import net.minecraft.world.phys.Vec3;
+import com.andye.warmod.warhead.WarheadVisualMath;
 
 /** Immutable pressure pulse shared by authoritative fire and client visual advection. */
 public record FireWindImpulse(Vec3 center, double radius, double strength,
@@ -20,7 +21,7 @@ public record FireWindImpulse(Vec3 center, double radius, double strength,
     }
 
     public long effectiveDuration() {
-        double travelTicks = radius / 17.15;
+        double travelTicks = radius / shockSpeed();
         double pulseWidth = pulseWidth();
         if (!nuclear) return (long)Math.ceil(travelTicks + pulseWidth);
         double returnStart = Math.max(travelTicks + pulseWidth, durationTicks * 0.62);
@@ -34,7 +35,7 @@ public record FireWindImpulse(Vec3 center, double radius, double strength,
         double distance = delta.length();
         if (distance < 0.05 || distance >= radius) return Vec3.ZERO;
         double elapsed = now - startTick;
-        double shockSpeed = 17.15;
+        double shockSpeed = shockSpeed();
         double travelTicks = radius / shockSpeed;
         double pulseWidth = pulseWidth();
         double outwardAge = elapsed - distance / shockSpeed;
@@ -50,6 +51,11 @@ public record FireWindImpulse(Vec3 center, double radius, double strength,
     private double pulseWidth() {
         return nuclear ? Math.max(100.0, Math.min(180.0, durationTicks * 0.48))
             : Math.max(60.0, Math.min(120.0, durationTicks));
+    }
+
+    private double shockSpeed() {
+        return WarheadVisualMath.AIR_SHOCKWAVE_SPEED_BLOCKS_PER_TICK
+            * (nuclear ? WarheadVisualMath.NUCLEAR_TIME_SCALE : 1.0);
     }
 
     private static double pulse(final double age, final double width) {

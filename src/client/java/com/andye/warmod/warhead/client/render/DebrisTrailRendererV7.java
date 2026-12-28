@@ -1,9 +1,13 @@
 package com.andye.warmod.warhead.client.render;
 
+import static com.andye.warmod.warhead.client.render.GroundDustFrontRenderer.mix;
+import static com.andye.warmod.warhead.client.render.GroundDustFrontRenderer.smoothstep;
+import static com.andye.warmod.warhead.client.render.GroundDustFrontRenderer.unit;
+
 import com.andye.warmod.warhead.client.ClientDebrisBatchManager;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import java.util.List;
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.util.Mth;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
@@ -13,59 +17,50 @@ import org.joml.Vector3f;
 public final class DebrisTrailRendererV7 {
     private DebrisTrailRendererV7() { }
 
-    public static void render(final PoseStack.Pose pose,
-        final VertexConsumer buffer,
-        final ClientDebrisBatchManager.RenderSample sample,
-        final int fallbackColour, final Vec3 cameraPosition,
-        final Quaternionf cameraOrientation) {
-        if (sample == null || sample.partIndex() != 0
-            || sample.trailPositions().size() < 2) return;
-        List<Vec3> trail = sample.trailPositions();
+    public static void render(final PoseStack.Pose pose, final VertexConsumer buffer,
+        final ClientDebrisBatchManager.RenderSample sample, final Vec3 wind,
+        final Vec3 cameraPosition, final Quaternionf cameraOrientation) {
+        if (sample.emissions().isEmpty()) return;
         Basis basis = Basis.from(cameraOrientation);
-        long baseSeed = mix(sample.batchId().getMostSignificantBits()
+        long base = mix(sample.batchId().getMostSignificantBits()
             ^ sample.batchId().getLeastSignificantBits()
             ^ sample.pieceIndex() * 0x9E3779B97F4A7C15L);
-        int stride = 2 + Math.floorMod((int) baseSeed, 3);
-        int phase = Math.floorMod((int) (baseSeed >>> 16), stride);
-
-        for (int point = phase; point < trail.size(); point += stride) {
-            long seed = mix(baseSeed ^ point * 0xD1B54A32D192ED03L);
-            float head = point / (float) Math.max(1, trail.size() - 1);
-            int puffs = unit(seed, 0) < 0.30F ? 2 : 1;
-            for (int puff = 0; puff < puffs; puff++) {
-                long puffSeed = mix(seed + puff * 0x94D049BB133111EBL);
-                float spread = (0.10F + 0.34F * head)
-                    * Math.max(0.82F, sample.scale());
-                Vec3 center = trail.get(point).subtract(cameraPosition).add(
-                    signed(puffSeed, 1) * spread,
-                    signed(puffSeed, 2) * spread * 0.72F,
-                    signed(puffSeed, 3) * spread);
-                float radius = (0.16F + unit(puffSeed, 4) * 0.54F)
-                    * Math.max(0.80F, sample.scale())
-                    * (0.78F + head * 0.48F);
-                int selector = Math.floorMod((int) (puffSeed >>> 11), 100);
-                int tone;
-                if (selector < 12) {
-                    tone = 72 + Math.floorMod((int) (puffSeed >>> 24), 62);
-                } else if (selector < 34) {
-                    tone = 158 + Math.floorMod((int) (puffSeed >>> 24), 48);
-                } else {
-                    tone = 210 + Math.floorMod((int) (puffSeed >>> 24), 42);
-                }
-                if (fallbackColour != 0 && selector < 7) {
-                    int base = ((fallbackColour >>> 16 & 255)
-                        + (fallbackColour >>> 8 & 255)
-                        + (fallbackColour & 255)) / 3;
-                    tone = Mth.clamp((tone + base) / 2, 48, 248);
-                }
-                float alpha = (0.34F + 0.48F * head)
-                    * (0.74F + unit(puffSeed, 5) * 0.24F)
-                    * (sample.onGround() ? 0.52F : 1.0F);
-                billboard(pose, buffer, center, radius,
-                    unit(puffSeed, 6) * Mth.TWO_PI,
-                    tone, tone, Math.min(255, tone + 5), alpha, basis);
-            }
+        for (var emission : sample.emissions()) {
+            // The emission tick stays stable when old samples drop out.
+            float t = sample.age() - emission.tick();
+            long seed = mix(base ^ emission.tick() * 0xD1B54A32D192ED03L);
+            float grit = unit(seed, 0);
+            float life = ClientDebrisBatchManager.TRAIL_TICKS * (0.68F + 0.32F * (1 - grit));
+            float alpha = opacity(t, life);
+            if (alpha < 0.013F) continue;
+            float spread = 1 - (float)Math.exp(-0.095F * t);
+            Vec3 center = advect(emission.position(), emission.velocity(), wind, t, grit)
+                .subtract(cameraPosition).add(
+                    signed(seed, 1) * spread, signed(seed, 2) * spread * 0.45,
+                    signed(seed, 3) * spread);
+            float radius = (0.27F + unit(seed, 4) * 0.31F) * sample.scale()
+                * (0.62F + (1.15F - 0.54F * grit) * spread);
+            int tone = (int)(101 + 90 * unit(seed, 5) - 28 * grit);
+            billboard(pose, buffer, center, radius, unit(seed, 6) * Mth.TWO_PI
+                + signed(seed, 7) * spread * 1.86F, tone, tone - 8, tone - 17,
+                alpha * (0.48F + 0.24F * unit(seed, 8)), basis);
         }
+    }
+
+    static float opacity(float age, float life) {
+        return smoothstep(age / 1.5F) * (1 - smoothstep((age / life - 0.09F) / 0.91F));
+    }
+
+    // Closed form of dv/dt = drag * (wind - v) - gravity. Dust shed
+    // on descent inherits the downward velocity as well as lateral speed.
+    static Vec3 advect(Vec3 origin, Vec3 velocity, Vec3 wind, double age, float grit) {
+        double drag = 0.17 - 0.107 * grit;
+        double carry = -Math.expm1(-drag * age) / drag;
+        double slip = age - carry;
+        double air = slip * (0.075 - 0.05 * grit);
+        return origin.add(velocity.x * carry + wind.x * air,
+            velocity.y * carry - (0.027 + 0.025 * grit) * slip / drag,
+            velocity.z * carry + wind.z * air);
     }
 
     private static void billboard(final PoseStack.Pose pose,
@@ -76,12 +71,12 @@ public final class DebrisTrailRendererV7 {
         float sine = Mth.sin(rotation);
         vertex(pose, buffer, center, -radius, -radius, cosine, sine,
             0.0F, 1.0F, red, green, blue, alpha, basis);
-        vertex(pose, buffer, center, -radius, radius, cosine, sine,
-            0.0F, 0.0F, red, green, blue, alpha, basis);
-        vertex(pose, buffer, center, radius, radius, cosine, sine,
-            1.0F, 0.0F, red, green, blue, alpha, basis);
         vertex(pose, buffer, center, radius, -radius, cosine, sine,
             1.0F, 1.0F, red, green, blue, alpha, basis);
+        vertex(pose, buffer, center, radius, radius, cosine, sine,
+            1.0F, 0.0F, red, green, blue, alpha, basis);
+        vertex(pose, buffer, center, -radius, radius, cosine, sine,
+            0.0F, 0.0F, red, green, blue, alpha, basis);
     }
 
     private static void vertex(final PoseStack.Pose pose,
@@ -98,7 +93,7 @@ public final class DebrisTrailRendererV7 {
                 (float) center.y + offsetY, (float) center.z + offsetZ)
             .setColor(red, green, blue,
                 Mth.clamp((int) (alpha * 255.0F), 0, 255))
-            .setUv(u, v).setOverlay(0).setLight(0xB000B0)
+            .setUv(WarheadRenderPipelines.blastU(u, 3), v).setOverlay(OverlayTexture.NO_OVERLAY).setLight(0xB000B0)
             .setNormal(pose, basis.normal.x, basis.normal.y, basis.normal.z);
     }
 
@@ -108,19 +103,6 @@ public final class DebrisTrailRendererV7 {
                 new Vector3f(0.0F, 1.0F, 0.0F).rotate(camera),
                 new Vector3f(0.0F, 0.0F, 1.0F).rotate(camera));
         }
-    }
-
-    private static long mix(long value) {
-        value ^= value >>> 30;
-        value *= 0xBF58476D1CE4E5B9L;
-        value ^= value >>> 27;
-        value *= 0x94D049BB133111EBL;
-        return value ^ value >>> 31;
-    }
-
-    private static float unit(final long value, final int lane) {
-        long mixed = mix(value + lane * 0x9E3779B97F4A7C15L);
-        return (float) ((mixed >>> 40) * 0x1.0p-24);
     }
 
     private static float signed(final long value, final int lane) {

@@ -21,9 +21,9 @@ public final class PhalanxTargetService {
         for (IncomingWarheadEntity warhead : IncomingWarheadRegistry.activeWarheads(level)) {
             double age = Math.max(0.0, now - warhead.launchGameTime());
             Vec3 position = WarheadTrajectory.position(warhead.startPosition(), warhead.intendedTarget(), age,
-                warhead.flightTicks(), warhead.clusterIndex(), warhead.clusterCount());
+                warhead.flightTicks(), warhead.clusterIndex(), warhead.clusterCount(), warhead.inheritedVelocity());
             Vec3 velocity = WarheadTrajectory.velocity(warhead.startPosition(), warhead.intendedTarget(), age,
-                warhead.flightTicks(), warhead.clusterIndex(), warhead.clusterCount());
+                warhead.flightTicks(), warhead.clusterIndex(), warhead.clusterCount(), warhead.inheritedVelocity());
             double remaining = Math.max(0.0, warhead.flightTicks() - age);
             PhalanxTargetKind kind = warhead.clusterCount() > 1 ? PhalanxTargetKind.CLUSTER_SUBMUNITION : PhalanxTargetKind.TERMINAL_WARHEAD;
             output.add(new PhalanxTargetSnapshot(warhead.warheadId(), warhead.radarRootTrackId(), kind, Optional.of(warhead.payloadType()), position, velocity, warhead.intendedTarget(), remaining, warhead.clusterCount() > 1 ? 0.48 : 0.62, warhead.affiliation(), false));

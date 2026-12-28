@@ -57,7 +57,7 @@ public final class ClientRadarBlip {
                     elapsed,
                     terminal.flightTicks(),
                     terminal.clusterIndex(),
-                    terminal.clusterCount()
+                    terminal.clusterCount(), terminal.inheritedVelocity()
                 ));
             }
             rendered.add(new TerminalRender(
@@ -70,7 +70,7 @@ public final class ClientRadarBlip {
                     current,
                     terminal.flightTicks(),
                     terminal.clusterIndex(),
-                    terminal.clusterCount()
+                    terminal.clusterCount(), terminal.inheritedVelocity()
                 )
             ));
         }

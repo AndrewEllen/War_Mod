@@ -18,10 +18,13 @@ final class FireVisualStateIndex {
     void upsert(final FireCellSnapshot snapshot) {
         if (snapshot == null || snapshot.anchor() == null) return;
         Entry previous = entries.put(snapshot.id(), new Entry(snapshot, false, 0L, Long.MAX_VALUE));
-        if (previous == null) {
-            cells.computeIfAbsent(cellKey(snapshot.anchor().position()),
-                ignored -> new HashSet<>()).add(snapshot.id());
+        long key = cellKey(snapshot.anchor().position());
+        if (previous != null) {
+            long oldKey = cellKey(previous.snapshot().anchor().position());
+            if (oldKey == key) return;
+            removeFromBucket(oldKey, snapshot.id());
         }
+        cells.computeIfAbsent(key, ignored -> new HashSet<>()).add(snapshot.id());
     }
 
     void markDormant(final long id, final long now, final long expiryTick) {
@@ -34,7 +37,10 @@ final class FireVisualStateIndex {
     void remove(final long id) {
         Entry removed = entries.remove(id);
         if (removed == null) return;
-        long key = cellKey(removed.snapshot().anchor().position());
+        removeFromBucket(cellKey(removed.snapshot().anchor().position()), id);
+    }
+
+    private void removeFromBucket(long key, long id) {
         Set<Long> ids = cells.get(key);
         if (ids != null) {
             ids.remove(id);
@@ -50,13 +56,12 @@ final class FireVisualStateIndex {
         int centerX = Math.floorDiv(Mth.floor(viewer.x), CELL_SIZE);
         int centerZ = Math.floorDiv(Mth.floor(viewer.z), CELL_SIZE);
         ArrayList<FireCellSnapshot> result = new ArrayList<>();
-        HashSet<Long> visited = new HashSet<>();
+        // Each id belongs to exactly one bucket. The query visits each bucket once.
         for (int dx = -cellRadius; dx <= cellRadius; dx++) {
             for (int dz = -cellRadius; dz <= cellRadius; dz++) {
                 Set<Long> ids = cells.get(cellKey(centerX + dx, centerZ + dz));
                 if (ids == null) continue;
                 for (long id : ids) {
-                    if (!visited.add(id)) continue;
                     Entry entry = entries.get(id);
                     if (entry == null || viewer.distanceToSqr(
                         entry.snapshot().anchor().position()) > radiusSquared) continue;

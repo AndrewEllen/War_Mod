@@ -92,4 +92,12 @@ final class PreparedPlanModelTest {
             Blocks.DIRT.defaultBlockState(), expected,
             WarheadMutationCategory.CRATER_EXCAVATION.wireId()));
     }
+
+    @Test
+    void craterWorkUsesSpareTimeAndBacksOffOnSlowTicks() {
+        assertEquals(10_500_000L, WarheadPreparedCommitManager.commitBudgetNanos(1, 15_000_000L));
+        assertEquals(6_000_000L, WarheadPreparedCommitManager.commitBudgetNanos(4, 15_000_000L));
+        assertEquals(6_000_000L, WarheadPreparedCommitManager.commitBudgetNanos(1, 26_000_000L));
+        assertEquals(3_000_000L, WarheadPreparedCommitManager.commitBudgetNanos(1, 43_000_000L));
+    }
 }

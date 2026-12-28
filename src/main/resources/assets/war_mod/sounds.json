@@ -1,4 +1,12 @@
 {
+    "blast_deep_clear": { "sounds": ["war_mod:explosion/deep_clear"] },
+    "blast_deep_dark": { "sounds": ["war_mod:explosion/deep_dark"] },
+    "blast_roll_clear": { "sounds": ["war_mod:explosion/roll_clear"] },
+    "blast_roll_dark": { "sounds": ["war_mod:explosion/roll_dark"] },
+    "blast_return_clear": { "sounds": ["war_mod:explosion/return_clear"] },
+    "blast_return_dark": { "sounds": ["war_mod:explosion/return_dark"] },
+    "stage_release": { "sounds": ["war_mod:missile/stage_release"] },
+    "pressure_rumble": { "sounds": ["war_mod:pressure_rumble"] },
     "large_explosion_1_crack":  {
                                     "sounds":  [
                                                    "war_mod:explosion/large/large_explosion_1_crack"
@@ -270,7 +278,10 @@
                                    },
     "phalanx_fire": {
         "sounds": [
-            { "name": "war_mod:warhead/impact_thud_near", "volume": 0.42, "pitch": 1.75 }
+            { "name": "war_mod:firearm/rifle_near", "volume": 0.53, "pitch": 0.82, "attenuation_distance": 112 },
+            { "name": "war_mod:firearm/rifle_near_2", "volume": 0.53, "pitch": 0.82, "attenuation_distance": 112 },
+            { "name": "war_mod:firearm/rifle_near_3", "volume": 0.53, "pitch": 0.82, "attenuation_distance": 112 },
+            { "name": "war_mod:firearm/rifle_near_4", "volume": 0.53, "pitch": 0.82, "attenuation_distance": 112 }
         ]
     },
     "pistol_near": { "sounds": ["war_mod:firearm/pistol_near"] },

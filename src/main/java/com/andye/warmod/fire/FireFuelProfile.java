@@ -19,7 +19,26 @@ public record FireFuelProfile(boolean flammable, boolean consumable,
     public static final FireFuelProfile LOW = new FireFuelProfile(true, false,
         0.40F, 600, 0.68F, 0.34F, 0.86F);
 
+    // Classification depends only on block identity and datapack tags. A fresh
+    // map on reload also invalidates entries held across integrated-server worlds.
+    private static volatile java.util.concurrent.ConcurrentMap<net.minecraft.world.level.block.Block,
+        FireFuelProfile> profiles = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static void resetProfiles() {
+        profiles = new java.util.concurrent.ConcurrentHashMap<>();
+    }
+
     public static FireFuelProfile of(final BlockState state) {
+        if (state.isAir()) return NONE;
+        var current = profiles;
+        FireFuelProfile cached = current.get(state.getBlock());
+        if (cached != null) return cached;
+        FireFuelProfile profile = classify(state);
+        current.putIfAbsent(state.getBlock(), profile);
+        return profile;
+    }
+
+    private static FireFuelProfile classify(final BlockState state) {
         if (state.isAir()) return NONE;
         // Burned ground is still a solid terrain block, but its surface fuel is spent.
         if (state.is(net.minecraft.world.level.block.Blocks.COARSE_DIRT)

@@ -10,6 +10,13 @@
 /run/
 /mods/
 
+# Local captures and visual references
+/.codex-attachments/
+*.mp4
+*.mkv
+*.mov
+*.webm
+
 # Decompiled or extracted Minecraft runtime classes (not mod source)
 /com/
 /net/

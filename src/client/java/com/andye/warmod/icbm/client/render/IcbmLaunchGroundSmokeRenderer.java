@@ -1,7 +1,17 @@
 package com.andye.warmod.icbm.client.render;
 
 import com.andye.warmod.icbm.client.IcbmLaunchGroundSmokeManager;
+import com.andye.warmod.warhead.client.render.IrisShaderState;
+import com.andye.warmod.warhead.client.render.WarheadRenderPipelines;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import java.util.List;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import org.joml.Vector3f;
 import net.minecraft.client.particle.SingleQuadParticle;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.data.AtlasIds;
 import net.minecraft.client.renderer.state.level.QuadParticleRenderState;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.phys.Vec3;
@@ -26,10 +36,36 @@ public final class IcbmLaunchGroundSmokeRenderer {
     public static void append(final QuadParticleRenderState particles,
         final IcbmLaunchGroundSmokeManager.LaunchCloud cloud, final double elapsed,
         final Vec3 cameraPosition, final Quaternionf camera) {
-        if (particles == null || cloud == null || cloud.position() == null
+        if (particles == null || camera == null) return;
+        var visible = visible(cloud, elapsed, cameraPosition);
+        if (visible.isEmpty()) return;
+        visible.sort(java.util.Comparator.comparingDouble(
+            (Puff puff) -> puff.relative().lengthSqr()).reversed());
+        // Iris only substitutes the stock particle pass. Resolve its atlas
+        // sprite at draw time so shader toggles and resource reloads are safe.
+        TextureAtlasSprite sprite = IrisShaderState.active()
+            ? Minecraft.getInstance().getAtlasManager().getAtlasOrThrow(AtlasIds.PARTICLES)
+                .getSprite(Identifier.withDefaultNamespace("big_smoke_2"))
+            : null;
+        SingleQuadParticle.Layer layer = sprite == null ? LAYER : SingleQuadParticle.Layer.bySprite(sprite);
+        float u0 = sprite == null ? 0 : sprite.getU0(), u1 = sprite == null ? 1 : sprite.getU1();
+        float v0 = sprite == null ? 0 : sprite.getV0(), v1 = sprite == null ? 1 : sprite.getV1();
+        for (Puff puff : visible) {
+            Vec3 relative = puff.relative();
+            var lobe = puff.lobe();
+            Quaternionf rotation = new Quaternionf(camera).rotateZ(lobe.rotation());
+            particles.add(layer, (float) relative.x, (float) relative.y, (float) relative.z,
+                rotation.x, rotation.y, rotation.z, rotation.w, puff.size(),
+                u0, u1, v0, v1, argb(lobe, puff.visibility()), 0xE000E0);
+        }
+    }
+
+    private static List<Puff> visible(IcbmLaunchGroundSmokeManager.LaunchCloud cloud,
+        double elapsed, Vec3 cameraPosition) {
+        if (cloud == null || cloud.position() == null
             || !cloud.position().isFinite() || cameraPosition == null || !cameraPosition.isFinite()
-            || camera == null || elapsed < 0.0 || elapsed >= IcbmLaunchGroundSmokePolicy.LIFETIME_TICKS) {
-            return;
+            || elapsed < 0.0 || elapsed >= IcbmLaunchGroundSmokePolicy.LIFETIME_TICKS) {
+            return List.of();
         }
         int total = Math.max(0, Math.min(IcbmLaunchGroundSmokePolicy.ICBM_LOBES, cloud.lobeCount()));
         double distance = cameraPosition.distanceTo(cloud.position());
@@ -42,8 +78,13 @@ public final class IcbmLaunchGroundSmokeRenderer {
             int rank = rank(ordinal, total, cloud.seed());
             float visibility = visibility(distance, rank);
             if (visibility <= 0.002F) continue;
-            IcbmLaunchGroundSmokePolicy.Lobe lobe = IcbmLaunchGroundSmokePolicy.sample(
-                cloud.seed(), ordinal, elapsed, cloud.scale());
+            IcbmLaunchGroundSmokePolicy.Lobe lobe;
+            if (cloud.silo() && ordinal % 6 == 0) {
+                if (elapsed > 137) continue;
+                lobe = IcbmLaunchGroundSmokePolicy.siloRoll(cloud.seed(), ordinal, elapsed, cloud.scale());
+            } else {
+                lobe = IcbmLaunchGroundSmokePolicy.sample(cloud.seed(), ordinal, elapsed, cloud.scale());
+            }
             if (lobe.alpha() * visibility <= 0.002F) continue;
 
             // Lobes begin at the shared silo throat, then settle onto their
@@ -57,15 +98,29 @@ public final class IcbmLaunchGroundSmokeRenderer {
             if (size <= 0.0F) continue;
             visible.add(new Puff(relative, lobe, visibility, size));
         }
-        visible.sort(java.util.Comparator.comparingDouble(
-            (Puff puff) -> puff.relative().lengthSqr()).reversed());
-        for (Puff puff : visible) {
-            Vec3 relative = puff.relative();
+        return visible;
+    }
+
+    static void renderTagged(PoseStack.Pose pose, VertexConsumer buffer,
+        IcbmLaunchGroundSmokeManager.LaunchCloud cloud, double elapsed, Vec3 eye, Quaternionf camera) {
+        Vector3f normal = new Vector3f(0, 0, 1).rotate(camera);
+        Vector3f corner = new Vector3f();
+        Quaternionf basis = new Quaternionf();
+        for (var puff : visible(cloud, elapsed, eye)) {
             var lobe = puff.lobe();
-            Quaternionf rotation = new Quaternionf(camera).rotateZ(lobe.rotation());
-            particles.add(LAYER, (float) relative.x, (float) relative.y, (float) relative.z,
-                rotation.x, rotation.y, rotation.z, rotation.w, puff.size(),
-                0.0F, 1.0F, 0.0F, 1.0F, argb(lobe, puff.visibility()), 0xE000E0);
+            basis.set(camera).rotateZ(lobe.rotation());
+            int color = argb(lobe, puff.visibility());
+            var center = puff.relative();
+            for (int i = 0; i < 4; ++i) {
+                float u = i == 1 || i == 2 ? 1 : 0;
+                float v = i < 2 ? 1 : 0;
+                corner.set(2 * u - 1, 1 - 2 * v, 0).mul(puff.size()).rotate(basis);
+                buffer.addVertex(pose, (float) center.x + corner.x,
+                    (float) (center.y + Math.max(-lobe.y(), corner.y)), (float) center.z + corner.z)
+                    .setColor(color).setUv(WarheadRenderPipelines.blastU(u, 12), v)
+                    .setOverlay(OverlayTexture.NO_OVERLAY).setLight(0xE000E0)
+                    .setNormal(pose, normal.x, normal.y, normal.z);
+            }
         }
     }
 

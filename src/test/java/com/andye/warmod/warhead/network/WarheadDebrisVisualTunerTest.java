@@ -40,6 +40,17 @@ final class WarheadDebrisVisualTunerTest {
         assertEquals(input, tuned);
     }
 
+    @Test
+    void clusteredDebrisRetainsTheThrowAngleAndScalesWithYield() {
+        var pair = List.of(entry(0, 1.3F), entry(1, 1.3F));
+        var packet = new ClientboundWarheadDebrisPayload(UUID.randomUUID(), 0, 64, 0, 10, true, pair);
+        var small = WarheadDebrisVisualTuner.tune(packet, 1.82F, true).entries().getFirst();
+        var heavy = WarheadDebrisVisualTuner.tune(packet, 3.55F, true).entries().getFirst();
+        assertTrue(heavy.velocityX() > small.velocityX() && heavy.velocityY() > small.velocityY());
+        assertEquals(1.3 / 0.8, small.velocityX() / small.velocityY(), 0.0001);
+        assertEquals(1.3 / 0.8, heavy.velocityX() / heavy.velocityY(), 0.0001);
+    }
+
     private static ClientboundWarheadDebrisPayload payload(final boolean nuclear,
         final ClientboundWarheadDebrisPayload.Entry entry) {
         return new ClientboundWarheadDebrisPayload(UUID.randomUUID(), 0.0, 64.0, 0.0,

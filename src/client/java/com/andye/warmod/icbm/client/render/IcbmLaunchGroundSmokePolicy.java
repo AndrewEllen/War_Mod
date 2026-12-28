@@ -71,6 +71,33 @@ public final class IcbmLaunchGroundSmokePolicy {
             (float) rollout, (float) birthDelay);
     }
 
+    /** The leading edge of a confined launch rolls up and breaks apart above
+     * the hatch. Reuse one in six puffs so the particle budget stays fixed. */
+    static Lobe siloRoll(long seed, int ordinal, double elapsed, float scale) {
+        long random = mix(seed ^ (long) ordinal * 0x9E3779B97F4A7C15L);
+        // Stagger the rising eddies. The early cohort rolls over the lip
+        // while later puffs keep the base attached to the vent.
+        double delay = 2.5 * unit(random, 0) + (ordinal / 6 % 4) * 7.5;
+        double t = Math.max(0, elapsed - delay);
+        double rise = 1 - Math.exp(-t / (82 + 46 * unit(random, 10)));
+        double turn = ordinal * 2.39996323 + unit(random, 1) * .19 + t * .004;
+        double roll = unit(random, 2) * Math.PI * 2 + t * .105;
+        double breakup = smooth((t - 52) / 80);
+        double drift = unit(seed, 3) * Math.PI * 2;
+        double motion = rise * rise * 5 * scale;
+        double tube = (.11 + rise * .78 + breakup * 1.2) * unit(random, 4);
+        double radius = scale * (.58 + 5.7 * rise + tube * Math.cos(roll)
+            + .4 * rise * Math.sin(3 * turn) + breakup * (unit(random, 5) * 4 - 2));
+        double height = scale * (.28 + rise * (24 + .7 * Math.cos(2 * turn) + .55 * Math.sin(turn))
+            + tube * Math.sin(roll) + breakup * (unit(random, 6) * 5 - 2.5));
+        double alpha = .48 * smooth(t / 9) * (1 - smooth((elapsed - 46) / 88));
+        double size = scale * (.36 + .64 * rise + .40 * unit(random, 7) + .35 * breakup);
+        int heat = (int) (19 * (1 - smooth(t / 37)));
+        return new Lobe(Math.cos(turn) * radius + Math.cos(drift) * motion, height,
+            Math.sin(turn) * radius + Math.sin(drift) * motion, (float) size, (float) alpha,
+            217 + heat, 217, 219 - heat / 3, (float) roll, true, 0, (float) delay);
+    }
+
     static double smooth(final double value) {
         double bounded = clamp(value);
         return bounded * bounded * (3.0 - 2.0 * bounded);

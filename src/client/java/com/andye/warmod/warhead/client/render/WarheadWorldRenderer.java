@@ -1,9 +1,16 @@
 package com.andye.warmod.warhead.client.render;
 
-import com.andye.warmod.acoustics.ModSoundEvents;
+import com.andye.warmod.warhead.client.WarheadVisualTiming;
 import com.andye.warmod.client.model.BlockbenchModelRenderType;
+import com.andye.warmod.icbm.client.IcbmTrailSample;
+import com.andye.warmod.icbm.client.render.IcbmExhaustRenderer;
+import com.andye.warmod.icbm.client.render.IcbmLongRangeRenderContext;
+import com.andye.warmod.icbm.client.render.IcbmLongRangeTransform;
 import com.andye.warmod.icbm.client.render.IcbmMissileMesh;
+import com.andye.warmod.icbm.client.render.IcbmRenderPipelines;
+import com.andye.warmod.icbm.client.render.IcbmSmokeTrailRenderer;
 import com.andye.warmod.warhead.WarheadConstants;
+import com.andye.warmod.warhead.NuclearCloudDynamics;
 import com.andye.warmod.warhead.WarheadDeliveryMode;
 import com.andye.warmod.warhead.WarheadEffectProfile;
 import com.andye.warmod.warhead.WarheadPayloadType;
@@ -17,7 +24,9 @@ import com.andye.warmod.warhead.client.TerrainShockfrontNode;
 import com.andye.warmod.warhead.client.TerrainShockfrontSpoke;
 import com.andye.warmod.warhead.client.WarheadClientVisualProfile;
 import com.andye.warmod.warhead.client.WarheadVisualState;
+import com.andye.warmod.warhead.client.WarheadEffectPreview;
 import com.andye.warmod.particle.gpu.GpuParticleEngine;
+import com.andye.warmod.particle.WorldEffectParticles;
 import com.andye.warmod.particle.gpu.GpuParticleEngine.EffectClass;
 import com.andye.warmod.particle.gpu.GpuParticleEngine.EffectHandle;
 import com.andye.warmod.particle.gpu.GpuParticleEngine.EmitterCommand;
@@ -27,10 +36,8 @@ import com.andye.warmod.diagnostics.client.ClientPerformanceTelemetry;
 import com.mojang.blaze3d.vertex.PoseStack;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionContext;
@@ -38,11 +45,18 @@ import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.minecraft.SharedConstants;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.block.BlockQuadOutput;
+import net.minecraft.client.renderer.block.ModelBlockRenderer;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.client.renderer.block.MovingBlockRenderState;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.core.BlockPos;
-import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.CardinalLighting;
@@ -55,8 +69,6 @@ public final class WarheadWorldRenderer {
     private static final double NEAR_DISTANCE = 192.0;
     private static final double MEDIUM_DISTANCE = 640.0;
     private static final double MAX_DISTANCE = WarheadConstants.VISUAL_RANGE_BLOCKS;
-    private static final Set<UUID> RETURN_WAVE_SOUND_PLAYED = new HashSet<>();
-    private static final Map<UUID, Double> RETURN_WAVE_PREVIOUS_RADIUS = new HashMap<>();
     private static volatile RenderFrame currentFrame = RenderFrame.EMPTY;
     private static boolean registered;
     private static long lastDebugTick = Long.MIN_VALUE;
@@ -79,9 +91,9 @@ public final class WarheadWorldRenderer {
         ClientLevel level = context.level();
         CameraRenderState camera = context.levelState().cameraRenderState;
         if (level == null || camera == null || camera.pos == null) {
+            BlastSkyLight.clear();
+            BlastWaterSurface.clear();
             currentFrame = RenderFrame.EMPTY;
-            RETURN_WAVE_SOUND_PLAYED.clear();
-            RETURN_WAVE_PREVIOUS_RADIUS.clear();
             NuclearParticleCloudRenderer.retainFields(Set.of());
             ConventionalBlastParticleRenderer.clearLevel();
             ClientPerformanceTelemetry.recordExplosionNanos(
@@ -104,54 +116,97 @@ public final class WarheadWorldRenderer {
             double distance = cameraPosition.distanceTo(position);
             if (!position.isFinite() || !velocity.isFinite() || !Double.isFinite(distance)
                 || distance > MAX_DISTANCE || !visibleSphere(cameraPosition, cameraOrientation,
-                    position, 12.0)) continue;
+                    position, 50.0)) continue;
             double elapsed = state.elapsedTicks(gameTime, partialTick);
-            warheads.add(new WarheadFrame(position, velocity,
+            // An ICBM's retained contrail has already tapered off above this leg.
+            // Keep the local condensation cone without drawing a second line to the ground.
+            List<IcbmTrailSample> wake = state.inheritedVelocity().lengthSqr() == 0 && distance > 450
+                ? state.terminalTrail(elapsed) : List.of();
+            warheads.add(new WarheadFrame(position, velocity, wake,
+                state.inheritedVelocity().lengthSqr() > 1.0E-8, position.y - state.intendedTarget().y,
                 (float) state.progressAt(gameTime, partialTick), (float) elapsed,
                 (float) Math.max(0.0, state.flightTicks() - elapsed), state.flightTicks(),
                 state.visualSeed(), state.yield(), state.deliveryMode(), state.clusterIndex(),
                 state.clusterCount(), lod(distance), sampledLight(level, position)));
         }
 
+        float brightest = 0;
+        Vec3 lightSource = null;
+        var waves = new GroundRippleRenderer.Wave[GroundRippleRenderer.MAX_FRONTS];
+        BlastWaterSurface.Pulse water = null;
         List<ImpactFrame> impacts = new ArrayList<>();
-        Set<UUID> activeReturnWaveIds = new HashSet<>();
         Set<Long> activeNuclearCloudSeeds = new HashSet<>();
         Set<Long> activeConventionalFieldSeeds = new HashSet<>();
-        for (ImpactVisualState state : snapshot.impacts()) {
-            double age = state.ageTicks(gameTime, partialTick);
-            if (state.isExpired(gameTime, partialTick)) continue;
+        List<ImpactVisualState> visibleImpacts = new ArrayList<>(snapshot.impacts());
+        WarheadEffectPreview.Sample preview = WarheadEffectPreview.sample(level, gameTime, partialTick);
+        if (preview != null) visibleImpacts.add(preview.state());
+        for (ImpactVisualState state : visibleImpacts) {
+            boolean rehearsal = preview != null && state == preview.state();
+            double age = rehearsal ? preview.age()
+                : WarheadVisualTiming.age(state.payloadType(), state.ageTicks(gameTime, partialTick));
+            if (!rehearsal && state.isExpired(gameTime, partialTick)) continue;
             activeConventionalFieldSeeds.add(state.visualSeed());
             if (state.payloadType() == WarheadPayloadType.NUCLEAR) {
-                activeReturnWaveIds.add(state.warheadId());
                 activeNuclearCloudSeeds.add(state.visualSeed());
-                playReturnWaveSound(level, state, age, cameraPosition);
             }
             double distance = cameraPosition.distanceTo(state.impactPosition());
             if (!Double.isFinite(distance) || distance > MAX_DISTANCE) continue;
+            // One dominant light. Local conventional flashes fade much
+            // faster than the distant nuclear sky and exclude interceptions.
+            float light = state.payloadType() == WarheadPayloadType.NUCLEAR
+                ? WarheadVisualMath.skyIllumination(age, distance, state.visualScale())
+                : groundEffects(state.effectProfile())
+                    ? BlastRadiance.conventionalSky(age, distance, state.visualScale()) : 0;
+            if (light > brightest) {
+                brightest = light;
+                lightSource = state.impactPosition().subtract(cameraPosition);
+            }
             float yieldRadiusScale = WarheadYieldScaling.radiusScale(
                 state.payloadType(), state.visualScale());
             double rawGroundDistance = WarheadVisualMath.groundShockwaveDistance(age,
                 yieldRadiusScale);
             double groundDistance = visualGroundDistance(state.payloadType(),
                 state.visualScale(), rawGroundDistance);
+            boolean nuclear = state.payloadType() == WarheadPayloadType.NUCLEAR;
+            double reach = WarheadVisualMath.airReach(nuclear, state.visualScale());
+            if (groundEffects(state.effectProfile()) && camera.fogType == net.minecraft.world.level.material.FogType.NONE
+                    && distance < reach + BlastWaterSurface.SIZE) {
+                var pulse = BlastWaterSurface.pulse(state.impactPosition().subtract(cameraPosition),
+                    age, yieldRadiusScale, reach, nuclear);
+                if (pulse != null && (water == null || pulse.strength() > water.strength())) water = pulse;
+            }
+            if (groundEffects(state.effectProfile()) && groundDistance > 0 && groundDistance < reach) {
+                float shell = visualRangeFade(state.payloadType(), state.visualScale(), rawGroundDistance)
+                    * (float)(WarheadVisualMath.airShockwaveAlpha(age, yieldRadiusScale) / 0.56);
+                GroundRippleRenderer.collect(waves, state.impactPosition().subtract(cameraPosition),
+                    (float)groundDistance, (float)reach, yieldRadiusScale, nuclear, shell);
+            }
             double cloudRadius = state.payloadType() == WarheadPayloadType.NUCLEAR
-                ? 82.0 + state.visualScale() * 45.0 + Math.sqrt(Math.max(0.0, age)) * 3.2
+                ? NuclearCloudDynamics.capHeight(age, state.visualScale())
+                    + NuclearCloudDynamics.capRadius(age, state.visualScale()) * 1.8 + 80.0
                 : 20.0 + state.visualScale() * 22.0;
+            if (state.payloadType() == WarheadPayloadType.NUCLEAR && age < WarheadVisualMath.FLASH_TICKS) {
+                cloudRadius = Math.max(cloudRadius,
+                    1.45 * WarheadVisualMath.flashRadius(age, distance, state.visualScale()));
+            }
+            boolean nearWake = nuclear && GroundDustFrontRenderer.nearWake(distance, age, yieldRadiusScale);
             double visibleRadius = Math.max(cloudRadius,
                 groundDistance > 0.0 && age < WarheadVisualMath.airShockwaveDurationTicks(yieldRadiusScale)
                     ? groundDistance : 0.0);
-            if (!visibleSphere(cameraPosition, cameraOrientation,
+            boolean dust = groundEffects(state.effectProfile()) && BlastDustField.active(age, nuclear, reach);
+            if (dust) visibleRadius = Math.max(visibleRadius, Math.min(reach, groundDistance) * 1.18);
+            if (!nearWake && !visibleSphere(cameraPosition, cameraOrientation,
                 state.impactPosition(), visibleRadius)) continue;
 
             WarheadMesh.Lod impactLod = lod(distance);
-            boolean nuclear = state.payloadType() == WarheadPayloadType.NUCLEAR;
             int dustLimit = nuclear
                 ? impactLod == WarheadMesh.Lod.NEAR ? 512
                     : impactLod == WarheadMesh.Lod.MEDIUM ? 384 : 256
                 : impactLod == WarheadMesh.Lod.NEAR ? 384
                     : impactLod == WarheadMesh.Lod.MEDIUM ? 256 : 128;
             long dustSelectionStarted = System.nanoTime();
-            List<TerrainShockfrontNode> dustNodes = groundEffects(state.effectProfile())
+            List<TerrainShockfrontNode> dustNodes = !rehearsal && groundDistance < 640.0
+                && groundEffects(state.effectProfile())
                 ? state.terrainShockfrontField().activeDustNodes(groundDistance,
                     frontierSpokeCount(impactLod), dustLimit, gameTime)
                 : List.of();
@@ -164,18 +219,24 @@ public final class WarheadWorldRenderer {
             }
             impacts.add(new ImpactFrame(state.warheadId(), state.impactPosition(), age,
                 state.visualScale(), state.visualSeed(), state.payloadType(),
-                state.effectProfile(), ClientWarheadVisualManager.INSTANCE
+                state.effectProfile(), rehearsal || ClientWarheadVisualManager.INSTANCE
                     .shouldRenderVolumetrics(state.warheadId()), state.profile(), impactLod,
                 state.terrainShockfrontField().snapshotSpokes(), dustNodes,
+                nuclear ? GroundDustFrontRenderer.cloud(level, state.impactPosition(), cameraPosition,
+                    state.visualSeed(), state.visualScale(), age, yieldRadiusScale) : List.of(),
+                dust ? BlastDustField.extract(level, state.impactPosition(), cameraPosition,
+                    state.visualSeed(), age, nuclear, state.visualScale(), yieldRadiusScale, reach, state.ambientWind(), cameraOrientation) : List.of(),
                 state.ambientWind(), gameTime,
-                rawGroundDistance, groundDistance));
-            submitGpuImpact(state.warheadId(), state.impactPosition(), age, state.visualScale(),
+                rawGroundDistance, groundDistance,
+                age < 180 ? state.terminalWake(distance) : List.of()));
+            if (!rehearsal) submitGpuImpact(state.warheadId(), state.impactPosition(), age, state.visualScale(),
                 state.visualSeed(), state.payloadType(), state.effectProfile(), state.profile(),
                 state.fireballLobes(), state.blastCloudLobes(), dustNodes,
                 state.ambientWind());
         }
-        RETURN_WAVE_SOUND_PLAYED.retainAll(activeReturnWaveIds);
-        RETURN_WAVE_PREVIOUS_RADIUS.keySet().retainAll(activeReturnWaveIds);
+        BlastSkyLight.apply(context.levelState(), lightSource, brightest);
+        GroundRippleRenderer.setFront(waves, water,
+            water == null ? null : BlastWaterSurface.sample(level, cameraPosition, gameTime));
         /* Authoritative CPU fields remain warm even while verified GPU layers
            are selected, so a backend failure or runtime switch can recover on
            the next extraction frame without requiring another detonation. */
@@ -190,6 +251,9 @@ public final class WarheadWorldRenderer {
         ClientPerformanceTelemetry.recordDebrisSnapshotNanos(
             Math.max(0L, System.nanoTime() - debrisSnapshotStarted));
         long movingBlockStateStarted = System.nanoTime();
+        var models = Minecraft.getInstance().getModelManager().getBlockStateModelSet();
+        UUID lastBatch = null;
+        Vec3 debrisWind = Vec3.ZERO;
         for (ClientDebrisBatchManager.RenderSample sample : debrisSamples) {
             if (!visibleSphere(cameraPosition, cameraOrientation, sample.position(),
                 Math.max(4.0, sample.scale() * 4.0))) continue;
@@ -202,11 +266,26 @@ public final class WarheadWorldRenderer {
                 ? level.getBiome(blockPosition) : null;
             movingBlock.cardinalLighting = CardinalLighting.DEFAULT;
             movingBlock.lightEngine = level.getLightEngine();
-            debris.add(new DebrisFrame(sample, movingBlock, debrisTrailColour(sample)));
+            if (!sample.batchId().equals(lastBatch)) {
+                lastBatch = sample.batchId();
+                debrisWind = Vec3.ZERO;
+                for (ImpactVisualState impact : visibleImpacts) {
+                    if (lastBatch.equals(impact.warheadId())) {
+                        debrisWind = impact.ambientWind();
+                        break;
+                    }
+                }
+            }
+            BlockStateModel model = models.get(sample.state());
+            // Translucent blocks need normal depth ordering. Keep close-up
+            // fragments on the full moving-block path for AO and modded models.
+            boolean batch = cameraPosition.distanceToSqr(sample.position()) >= 48 * 48
+                && !model.hasMaterialFlag(BakedQuad.FLAG_TRANSLUCENT);
+            debris.add(new DebrisFrame(sample, movingBlock, debrisWind, batch ? model : null));
         }
         ClientPerformanceTelemetry.recordMovingBlockStateConstructionNanos(
             Math.max(0L, System.nanoTime() - movingBlockStateStarted));
-        currentFrame = new RenderFrame(cameraPosition, cameraOrientation,
+        currentFrame = new RenderFrame(cameraPosition, cameraOrientation, camera.depthFar,
             List.copyOf(warheads), List.copyOf(impacts), List.copyOf(debris));
 
         if (SharedConstants.IS_RUNNING_IN_IDE && gameTime != lastDebugTick
@@ -233,35 +312,77 @@ public final class WarheadWorldRenderer {
             GroundDustFrontRenderer.beginFrame();
         }
         for (WarheadFrame warhead : frame.warheads()) {
-            renderWarhead(context, poseStack, frame.cameraPosition(), warhead);
+            renderWarhead(context, poseStack, frame, warhead);
         }
+        WorldEffectParticles blastParticles = WorldEffectParticles.batch(frame.cameraOrientation(), frame.cameraPosition());
         for (ImpactFrame impact : frame.impacts()) {
-            renderImpact(context, poseStack, frame, impact);
+            renderImpact(context, poseStack, frame, impact, blastParticles);
         }
-        renderDebris(context, poseStack, frame);
+        renderDebris(context, poseStack, frame, blastParticles);
     }
 
     private static void renderWarhead(final LevelRenderContext context,
-        final PoseStack poseStack, final Vec3 camera, final WarheadFrame warhead) {
+        final PoseStack poseStack, final RenderFrame frame, final WarheadFrame warhead) {
+        Vec3 camera = frame.cameraPosition();
+        var range = IcbmLongRangeRenderContext.create(camera, warhead.position(), frame.farPlane());
+        var transform = range.transform();
+        Vec3 relative = transform.renderedCenter().subtract(camera);
+        if (!warhead.wake().isEmpty()) {
+            poseStack.pushPose();
+            poseStack.translate(-camera.x, -camera.y, -camera.z);
+            context.submitNodeCollector().submitCustomGeometry(poseStack, IcbmRenderPipelines.trail(),
+                (pose, buffer) -> IcbmSmokeTrailRenderer.render(pose, buffer, warhead.wake(),
+                    range, frame.cameraOrientation()));
+            poseStack.popPose();
+        }
+        double heat = WarheadVisualMath.descentHeat(warhead.heightAboveTarget(), warhead.velocity());
+        double cone = coneActivation(warhead);
+        if (transform.actualDistance() > 450) {
+            poseStack.pushPose();
+            poseStack.translate(relative.x, relative.y, relative.z);
+            poseStack.mulPose(frame.cameraOrientation());
+            context.submitNodeCollector().submitCustomGeometry(poseStack, IcbmRenderPipelines.glint(),
+                (pose, buffer) -> IcbmExhaustRenderer.renderGlint(pose, buffer,
+                    transform.actualDistance(), transform.compression(), false, heat, warhead.carried() ? cone : 0));
+            poseStack.popPose();
+        }
         poseStack.pushPose();
-        Vec3 relative = warhead.position().subtract(camera);
         poseStack.translate(relative.x, relative.y, relative.z);
-        poseStack.mulPose(rotationToVelocity(warhead.velocity()));
+        float compression = (float)transform.compression();
+        poseStack.scale(compression, compression, compression);
+        Quaternionf orientation = rotationToVelocity(warhead.velocity());
+        poseStack.mulPose(orientation);
+        poseStack.pushPose();
+        float readability = transform.meshScale() / compression;
+        poseStack.scale(readability, readability, readability);
         context.submitNodeCollector().submitCustomGeometry(poseStack,
             BlockbenchModelRenderType.SOLID,
             (pose, buffer) -> IcbmMissileMesh.renderWarhead(pose, buffer,
                 warhead.yield(), warhead.deliveryMode(), warhead.clusterIndex(),
                 warhead.clusterCount(), warhead.packedLight()));
+        poseStack.popPose();
+        if (warhead.carried()) {
+            // The visible shock and plasma are one envelope. The cool
+            // vapour bands are for unheated conventional payloads only.
+            context.submitNodeCollector().submitCustomGeometry(poseStack, IcbmRenderPipelines.glint(),
+                (pose, buffer) -> IcbmExhaustRenderer.renderBow(pose, buffer, heat,
+                    cone, transform.actualDistance(), compression, relative, orientation,
+                    warhead.elapsedTicks()));
+            poseStack.popPose();
+            return;
+        }
         context.submitNodeCollector().submitCustomGeometry(poseStack,
             WarheadRenderPipelines.CONE,
-            (pose, buffer) -> ShockConeMesh.render(pose, buffer, warhead.lod(),
+            (pose, buffer) -> ShockConeMesh.render(pose,
+                OpticalEnvelopeVertexConsumer.worldDepth(buffer, compression), warhead.lod(),
                 warhead.progress(), warhead.elapsedTicks(), warhead.remainingTicks(),
-                warhead.velocity(), warhead.visualSeed(), warhead.flightTicks()));
+                warhead.visualSeed(), cone));
         context.submitNodeCollector().submitCustomGeometry(poseStack,
             WarheadRenderPipelines.VAPOR_BAND,
-            (pose, buffer) -> VaporBandRenderer.render(pose, buffer, warhead.lod(),
+            (pose, buffer) -> VaporBandRenderer.render(pose,
+                OpticalEnvelopeVertexConsumer.worldDepth(buffer, compression), warhead.lod(),
                 warhead.elapsedTicks(), warhead.visualSeed(), warhead.progress(),
-                (float) coneActivation(warhead),
+                (float) cone,
                 (float) WarheadVisualMath.coneFade(warhead.remainingTicks())));
         context.submitNodeCollector().submitCustomGeometry(poseStack,
             WarheadRenderPipelines.REENTRY_PLASMA,
@@ -282,8 +403,40 @@ public final class WarheadWorldRenderer {
     }
 
     private static void renderImpact(final LevelRenderContext context,
-        final PoseStack poseStack, final RenderFrame frame, final ImpactFrame impact) {
-        Vec3 relative = impact.position().subtract(frame.cameraPosition());
+        final PoseStack poseStack, final RenderFrame frame, final ImpactFrame impact,
+        final WorldEffectParticles blastParticles) {
+        // Keep the final stretch of the arc in the sky after the missile is gone.
+        if (!impact.wake().isEmpty()) {
+            Vec3 camera = frame.cameraPosition();
+            var range = IcbmLongRangeRenderContext.create(camera, impact.position(), frame.farPlane());
+            float fade = (float) (1.0 - impact.ageTicks() / 180.0);
+            poseStack.pushPose();
+            poseStack.translate(-camera.x, -camera.y, -camera.z);
+            context.submitNodeCollector().submitCustomGeometry(poseStack, IcbmRenderPipelines.trail(),
+                (pose, buffer) -> IcbmSmokeTrailRenderer.render(pose,
+                    OpticalEnvelopeVertexConsumer.scale(buffer, fade * fade),
+                    impact.wake(), range, frame.cameraOrientation()));
+            poseStack.popPose();
+        }
+        // Match the carrier projection for the remote cloud and flash. Keep
+        // all propagation, listener-local terrain and sound in world space.
+        var transform = IcbmLongRangeTransform.create(frame.cameraPosition(), impact.position(), frame.farPlane());
+        Vec3 relative = transform.renderedCenter().subtract(frame.cameraPosition());
+        float compression = (float)transform.compression();
+        if (impact.effectProfile() == WarheadEffectProfile.ANTI_AIR_INTERCEPTION) {
+            if (impact.ageTicks() < InterceptBurstRenderer.LIFETIME) {
+                poseStack.pushPose();
+                poseStack.translate(relative.x, relative.y, relative.z);
+                poseStack.mulPose(frame.cameraOrientation());
+                poseStack.scale(compression, compression, compression);
+                context.submitNodeCollector().submitCustomGeometry(poseStack, IcbmRenderPipelines.glint(),
+                    (pose, buffer) -> InterceptBurstRenderer.render(pose,
+                        OpticalEnvelopeVertexConsumer.worldDepth(buffer, compression), impact.ageTicks(),
+                        impact.visualSeed(), transform.actualDistance()));
+                poseStack.popPose();
+            }
+            return;
+        }
         float yieldRadiusScale = WarheadYieldScaling.radiusScale(
             impact.payloadType(), impact.visualScale());
         float yieldThicknessScale = (float) Math.sqrt(yieldRadiusScale);
@@ -293,23 +446,21 @@ public final class WarheadWorldRenderer {
             * Mth.clamp(yieldThicknessScale, 0.72F, 1.28F);
         float rangeFade = visualRangeFade(impact.payloadType(), impact.visualScale(),
             impact.rawGroundDistance());
-        float cpuFireballWeight = cpuImpactLayerWeight(impact.payloadType(),
+        float cpuFireballWeight = cpuImpactLayerWeight(impact,
             VisualLayer.FIREBALL);
-        float cpuCloudSmokeWeight = cpuImpactLayerWeight(impact.payloadType(),
+        float cpuCloudSmokeWeight = cpuImpactLayerWeight(impact,
             VisualLayer.MUSHROOM_CLOUD);
-        float cpuStemSmokeWeight = cpuImpactLayerWeight(impact.payloadType(),
-            VisualLayer.STEM);
-        float cpuGroundDustWeight = cpuImpactLayerWeight(impact.payloadType(),
+        float cpuGroundDustWeight = cpuImpactLayerWeight(impact,
             VisualLayer.GROUND_DUST);
-        float cpuSmokeShroudWeight = cpuImpactLayerWeight(impact.payloadType(),
+        float cpuSmokeShroudWeight = cpuImpactLayerWeight(impact,
             VisualLayer.SMOKE_SHROUD);
         boolean gpuFireball = cpuFireballWeight <= 0.001F;
         boolean gpuCloudSmoke = cpuCloudSmokeWeight <= 0.001F;
-        boolean gpuStemSmoke = cpuStemSmokeWeight <= 0.001F;
         boolean gpuGroundDust = cpuGroundDustWeight <= 0.001F;
 
         poseStack.pushPose();
         poseStack.translate(relative.x, relative.y, relative.z);
+        poseStack.scale(compression, compression, compression);
         double rawAirRadius = WarheadVisualMath.airShockwaveRadius(
             impact.ageTicks(), yieldRadiusScale);
         double visualAirRadius = visualGroundDistance(impact.payloadType(),
@@ -317,43 +468,14 @@ public final class WarheadWorldRenderer {
         if (rangeFade > 0.001F) {
             context.submitNodeCollector().submitCustomGeometry(poseStack,
                 WarheadRenderPipelines.PRESSURE_SHELL,
-                (pose, buffer) -> PressureWaveSphereRenderer.render(pose, buffer,
+                (pose, buffer) -> PressureWaveSphereRenderer.render(pose,
+                    OpticalEnvelopeVertexConsumer.worldDepth(buffer, compression),
                     visualAirRadius, impact.ageTicks(), thicknessScale,
                     alphaScale * rangeFade, yieldRadiusScale, impact.lod()));
         }
-        if (impact.payloadType() == WarheadPayloadType.NUCLEAR) {
-            double returnRadius = WarheadVisualMath.nuclearReturnWaveRadius(
-                impact.ageTicks(), yieldRadiusScale);
-            if (returnRadius > 0.0) {
-                context.submitNodeCollector().submitCustomGeometry(poseStack,
-                    WarheadRenderPipelines.PRESSURE_SHELL,
-                    (pose, buffer) -> PressureWaveSphereRenderer.renderReturn(pose, buffer,
-                        returnRadius, impact.ageTicks(), yieldRadiusScale, impact.lod()));
-            }
-        }
-        if (groundEffects(impact.effectProfile()) && rangeFade > 0.001F) {
-            context.submitNodeCollector().submitCustomGeometry(poseStack,
-                WarheadRenderPipelines.SHOCKWAVE,
-                (pose, buffer) -> TerrainShockwaveRenderer.renderFrontier(pose, buffer,
-                    impact.shockfrontSpokes(), impact.position(), impact.groundDistance(),
-                    frontierSpokeCount(impact.lod()),
-                    groundFrontierWidth(impact.ageTicks(), thicknessScale, yieldRadiusScale),
-                    groundFrontierAlpha(impact.ageTicks(), alphaScale, yieldRadiusScale)
-                        * rangeFade,
-                    208, 226, 244));
-        }
-        if (impact.payloadType() == WarheadPayloadType.NUCLEAR) {
-            double returnRadius = WarheadVisualMath.nuclearReturnWaveRadius(
-                impact.ageTicks(), yieldRadiusScale);
-            if (returnRadius > 0.0) {
-                context.submitNodeCollector().submitCustomGeometry(poseStack,
-                    WarheadRenderPipelines.GROUND_DUST,
-                    (pose, buffer) -> ConventionalBlastParticleRenderer.renderNuclearReturnFront(
-                        pose, buffer, impact.ageTicks(), returnRadius, yieldRadiusScale,
-                        impact.visualSeed(), impact.position(), impact.lod(),
-                        frame.cameraOrientation()));
-            }
-        }
+        // The pressure shell and surface spray describe the same front.
+        // Joining unrelated terrain samples with a fullbright ribbon drew
+        // long white segments across gaps in the canopy and steep valleys.
         poseStack.popPose();
 
         CloudCluster cloud = impact.payloadType() == WarheadPayloadType.NUCLEAR
@@ -362,10 +484,10 @@ public final class WarheadWorldRenderer {
             && (cloud == null || cloud.leaderId().equals(impact.id()));
 
         poseStack.pushPose();
-        poseStack.translate(relative.x, relative.y, relative.z);
+        Vec3 actual = impact.position().subtract(frame.cameraPosition());
+        poseStack.translate(actual.x, actual.y, actual.z);
         if (groundEffects(impact.effectProfile()) && !gpuGroundDust) {
-            context.submitNodeCollector().submitCustomGeometry(poseStack,
-                WarheadRenderPipelines.GROUND_DUST,
+            submitCloud(context, poseStack, blastParticles, WarheadRenderPipelines.NUCLEAR_SMOKE,
                 (pose, buffer) -> GroundDustFrontRenderer.render(pose,
                     OpticalEnvelopeVertexConsumer.scale(buffer, cpuGroundDustWeight),
                     impact.dustNodes(), impact.position(), impact.gameTime(), impact.lod(),
@@ -375,12 +497,27 @@ public final class WarheadWorldRenderer {
                     frame.cameraOrientation()));
         }
 
+        if (!impact.crest().isEmpty()) {
+            submitCloud(context, poseStack, blastParticles, WarheadRenderPipelines.NUCLEAR_SMOKE,
+                (pose, buffer) -> GroundDustFrontRenderer.renderCrest(pose, buffer,
+                    impact.crest(), frame.cameraOrientation()));
+        }
+
+        poseStack.popPose();
+        poseStack.pushPose();
+        poseStack.translate(relative.x, relative.y, relative.z);
+        poseStack.scale(compression, compression, compression);
+        if (!impact.dustField().isEmpty()) {
+            submitCloud(context, poseStack, blastParticles, WarheadRenderPipelines.NUCLEAR_SMOKE,
+                (pose, buffer) -> BlastDustField.render(pose,
+                    OpticalEnvelopeVertexConsumer.worldDepth(buffer, compression),
+                    impact.dustField(), frame.cameraOrientation()));
+        }
         if (renderCloud || impact.payloadType() == WarheadPayloadType.NUCLEAR) {
-            context.submitNodeCollector().submitCustomGeometry(poseStack,
-                impact.payloadType() == WarheadPayloadType.NUCLEAR
-                    ? WarheadRenderPipelines.NUCLEAR_SMOKE
-                    : WarheadRenderPipelines.HEAVY_SMOKE,
-                (pose, buffer) -> TerrainSettledSmokeRenderer.render(pose, buffer,
+            submitCloud(context, poseStack, blastParticles,
+                WarheadRenderPipelines.NUCLEAR_SMOKE,
+                (pose, buffer) -> TerrainSettledSmokeRenderer.render(pose,
+                    OpticalEnvelopeVertexConsumer.worldDepth(buffer, compression),
                     impact.shockfrontSpokes(), impact.position(), impact.ageTicks(),
                     impact.visualScale(), impact.visualSeed(), impact.lod(),
                     impact.payloadType() == WarheadPayloadType.NUCLEAR,
@@ -389,104 +526,81 @@ public final class WarheadWorldRenderer {
 
         if (impact.payloadType() == WarheadPayloadType.NUCLEAR) {
             if (renderCloud) {
-                if (!gpuCloudSmoke || !gpuStemSmoke) {
-                    context.submitNodeCollector().submitCustomGeometry(poseStack,
-                        WarheadRenderPipelines.NUCLEAR_SMOKE,
-                        (pose, buffer) -> {
-                            if (!gpuCloudSmoke) NuclearParticleCloudRenderer.renderSmoke(
-                                pose, OpticalEnvelopeVertexConsumer.scale(buffer,
-                                    cpuCloudSmokeWeight),
-                                cloud.ageTicks(), cloud.visualScale(),
-                                cloud.profile(), cloud.visualSeed(), impact.lod(),
-                                cloud.sources(), frame.cameraOrientation(),
-                                cloud.ambientWind());
-                            if (!gpuStemSmoke) NuclearCentralColumnRenderer.renderSmoke(
-                                pose, OpticalEnvelopeVertexConsumer.scale(buffer,
-                                    cpuStemSmokeWeight),
-                                cloud.ageTicks(), cloud.visualScale(),
-                                cloud.visualSeed(), impact.lod(), frame.cameraOrientation());
-                        });
-                }
-
-                /* The analytical central-column fire has no proven GPU
-                   equivalent and therefore remains independently CPU-owned. */
-                context.submitNodeCollector().submitCustomGeometry(poseStack,
-                    WarheadRenderPipelines.NUCLEAR_FIRE,
+                /* One translucent batch sorts fire and ash together. A separate
+                   fire pass painted hot rear billows over foreground smoke and
+                   submitted the same cooling particle more than once. */
+                submitCloud(context, poseStack, blastParticles,
+                    WarheadRenderPipelines.NUCLEAR_SMOKE,
                     (pose, buffer) -> {
+                        buffer = OpticalEnvelopeVertexConsumer.worldDepth(buffer, compression);
+                        NuclearParticleCloudRenderer.renderCloud(pose, buffer,
+                            cloud.ageTicks(), cloud.visualScale(), cloud.profile(),
+                            cloud.visualSeed(), impact.lod(), cloud.sources(),
+                            frame.cameraOrientation(), cloud.ambientWind());
                         NuclearCentralColumnRenderer.renderFire(pose, buffer,
                             cloud.ageTicks(), cloud.visualScale(), cloud.visualSeed(),
                             impact.lod(), true, frame.cameraOrientation());
-                        if (!gpuFireball) NuclearParticleCloudRenderer.renderFire(
-                            pose, OpticalEnvelopeVertexConsumer.scale(buffer,
-                                cpuFireballWeight),
-                            cloud.ageTicks(), cloud.visualScale(),
-                            cloud.profile(), cloud.visualSeed(), impact.lod(), true,
-                            cloud.sources(), frame.cameraOrientation(),
-                            cloud.ambientWind());
                         NuclearCentralColumnRenderer.renderFire(pose, buffer,
                             cloud.ageTicks(), cloud.visualScale(), cloud.visualSeed(),
                             impact.lod(), false, frame.cameraOrientation());
-                        if (!gpuFireball) NuclearParticleCloudRenderer.renderFire(
-                            pose, OpticalEnvelopeVertexConsumer.scale(buffer,
-                                cpuFireballWeight),
-                            cloud.ageTicks(), cloud.visualScale(),
-                            cloud.profile(), cloud.visualSeed(), impact.lod(), false,
-                            cloud.sources(), frame.cameraOrientation(),
-                            cloud.ambientWind());
+                        NuclearCentralColumnRenderer.renderSmoke(pose, buffer,
+                            cloud.ageTicks(), cloud.visualScale(), cloud.visualSeed(),
+                            impact.lod(), frame.cameraOrientation());
                     });
             }
-            if (renderCloud || cloud.sources().size() == 1) {
-                context.submitNodeCollector().submitCustomGeometry(poseStack,
-                    WarheadRenderPipelines.NUCLEAR_FLASH,
-                    (pose, buffer) -> NuclearFlashRenderer.render(pose, buffer,
-                        impact.ageTicks(), frame.cameraOrientation()));
+            if (impact.ageTicks() < WarheadVisualMath.FLASH_TICKS && (renderCloud || cloud.sources().size() == 1)) {
+                double distance = transform.actualDistance();
+                SubmitNodeCollector.CustomGeometryRenderer glare = (pose, buffer) ->
+                    NuclearFlashRenderer.render(pose, buffer, impact.ageTicks(), distance,
+                        impact.visualScale(), frame.cameraOrientation());
+                if (WarheadRenderPipelines.compatibilityRendererActive()) {
+                    // Iris sorts entity quads by their centre. Put the glare on
+                    // the near face of the blast, preserving angular position.
+                    double front = 1.0 - Math.min(0.32, 155 / Math.max(1, distance));
+                    Vec3 offset = actual.scale(front - 1);
+                    poseStack.pushPose();
+                    poseStack.translate(offset.x, offset.y, offset.z);
+                    poseStack.scale((float) front, (float) front, (float) front);
+                    context.submitNodeCollector().submitCustomGeometry(poseStack,
+                        WarheadRenderPipelines.NUCLEAR_SMOKE, (pose, buffer) -> glare.render(pose,
+                            OpticalEnvelopeVertexConsumer.worldDepth(buffer, compression * front)));
+                    poseStack.popPose();
+                } else {
+                    blastParticles.add(poseStack.last(), WorldEffectParticles.GLARE, glare);
+                }
             }
         } else if (renderCloud) {
             if (!gpuFireball) {
-                context.submitNodeCollector().submitCustomGeometry(poseStack,
-                    WarheadRenderPipelines.FIREBALL_CORE,
-                    (pose, buffer) -> ConventionalBlastVisualV5.renderFireCore(
-                        pose, OpticalEnvelopeVertexConsumer.scale(buffer,
-                            cpuFireballWeight),
-                        impact.ageTicks(), impact.visualScale(), impact.profile(),
-                        impact.visualSeed(), impact.lod(), frame.cameraOrientation()));
-                context.submitNodeCollector().submitCustomGeometry(poseStack,
-                    WarheadRenderPipelines.FIREBALL_HOT,
-                    (pose, buffer) -> ConventionalBlastVisualV5.renderHot(
-                        pose, OpticalEnvelopeVertexConsumer.scale(buffer,
-                            cpuFireballWeight),
-                        impact.ageTicks(), impact.visualScale(), impact.profile(),
-                        impact.visualSeed(), impact.lod(), frame.cameraOrientation()));
-                context.submitNodeCollector().submitCustomGeometry(poseStack,
-                    WarheadRenderPipelines.FIREBALL_COOL,
-                    (pose, buffer) -> ConventionalBlastVisualV5.renderCooling(
-                        pose, OpticalEnvelopeVertexConsumer.scale(buffer,
-                            cpuFireballWeight),
-                        impact.ageTicks(), impact.visualScale(), impact.profile(),
+                submitCloud(context, poseStack, blastParticles,
+                    WarheadRenderPipelines.NUCLEAR_SMOKE,
+                    (pose, buffer) -> ConventionalBlastVisualV5.renderThermal(
+                        pose, OpticalEnvelopeVertexConsumer.scale(
+                            OpticalEnvelopeVertexConsumer.worldDepth(buffer, compression), cpuFireballWeight),
+                        impact.ageTicks(), impact.visualScale(),
                         impact.visualSeed(), impact.lod(), frame.cameraOrientation()));
             }
             if (!gpuCloudSmoke) {
-                context.submitNodeCollector().submitCustomGeometry(poseStack,
-                    WarheadRenderPipelines.HEAVY_SMOKE_CORE,
+                submitCloud(context, poseStack, blastParticles,
+                    WarheadRenderPipelines.NUCLEAR_SMOKE,
                     (pose, buffer) -> ConventionalBlastVisualV5.renderSmokeCore(
-                        pose, OpticalEnvelopeVertexConsumer.scale(buffer,
-                            cpuCloudSmokeWeight),
+                        pose, OpticalEnvelopeVertexConsumer.scale(
+                            OpticalEnvelopeVertexConsumer.worldDepth(buffer, compression), cpuCloudSmokeWeight),
                         impact.ageTicks(), impact.visualScale(), impact.profile(),
                         impact.visualSeed(), impact.lod(), frame.cameraOrientation()));
-                context.submitNodeCollector().submitCustomGeometry(poseStack,
-                    WarheadRenderPipelines.HEAVY_SMOKE,
+                submitCloud(context, poseStack, blastParticles,
+                    WarheadRenderPipelines.NUCLEAR_SMOKE,
                     (pose, buffer) -> ConventionalBlastVisualV5.renderSmoke(
-                        pose, OpticalEnvelopeVertexConsumer.scale(buffer,
-                            cpuCloudSmokeWeight),
+                        pose, OpticalEnvelopeVertexConsumer.scale(
+                            OpticalEnvelopeVertexConsumer.worldDepth(buffer, compression), cpuCloudSmokeWeight),
                         impact.ageTicks(), impact.visualScale(), impact.profile(),
                         impact.visualSeed(), impact.lod(), frame.cameraOrientation()));
             }
             if (cpuSmokeShroudWeight > 0.001F) {
-                context.submitNodeCollector().submitCustomGeometry(poseStack,
-                    WarheadRenderPipelines.HEAVY_SMOKE,
+                submitCloud(context, poseStack, blastParticles,
+                    WarheadRenderPipelines.NUCLEAR_SMOKE,
                     (pose, buffer) -> ConventionalBlastVisualV5.renderSmokeShroud(
-                        pose, OpticalEnvelopeVertexConsumer.scale(buffer,
-                            cpuSmokeShroudWeight),
+                        pose, OpticalEnvelopeVertexConsumer.scale(
+                            OpticalEnvelopeVertexConsumer.worldDepth(buffer, compression), cpuSmokeShroudWeight),
                         impact.ageTicks(), impact.visualScale(), impact.visualSeed(),
                         impact.lod(), frame.cameraOrientation()));
             }
@@ -494,14 +608,26 @@ public final class WarheadWorldRenderer {
         poseStack.popPose();
     }
 
+    private static void submitCloud(final LevelRenderContext context, final PoseStack stack,
+        final WorldEffectParticles particles, final RenderType irisType,
+        final SubmitNodeCollector.CustomGeometryRenderer renderer) {
+        if (WarheadRenderPipelines.compatibilityRendererActive()) {
+            context.submitNodeCollector().submitCustomGeometry(stack, irisType, renderer);
+        } else {
+            particles.add(stack, renderer);
+        }
+    }
+
     /**
-     * Semantic selection is stricter than shader readiness. The current GPU stem
-     * emitter has no side-by-side parity with the analytical nuclear column, so
-     * that one layer deliberately remains CPU-owned while GPU cap smoke is used.
+     * The persistent nuclear field and its column share a continuous flow and
+     * thermal clock. Keep those layers together until the GPU emitters support
+     * the same dynamics; pressure and terrain layers can route independently.
      */
-    private static float cpuImpactLayerWeight(final WarheadPayloadType payloadType,
+    private static float cpuImpactLayerWeight(final ImpactFrame impact,
         final VisualLayer layer) {
-        if (payloadType == WarheadPayloadType.NUCLEAR && layer == VisualLayer.STEM)
+        if (WarheadEffectPreview.isPreview(impact.id())) return 1.0F;
+        if (impact.payloadType() == WarheadPayloadType.NUCLEAR
+            && (layer == VisualLayer.STEM || layer == VisualLayer.MUSHROOM_CLOUD || layer == VisualLayer.FIREBALL))
             return 1.0F;
         return GpuParticleEngine.cpuOpticalWeight(layer);
     }
@@ -509,7 +635,8 @@ public final class WarheadWorldRenderer {
     private static boolean gpuImpactLayerRequested(final WarheadPayloadType payloadType,
         final VisualLayer layer) {
         if (!GpuParticleEngine.shouldSubmitGpu(layer)) return false;
-        return payloadType != WarheadPayloadType.NUCLEAR || layer != VisualLayer.STEM;
+        return payloadType != WarheadPayloadType.NUCLEAR
+            || (layer != VisualLayer.STEM && layer != VisualLayer.MUSHROOM_CLOUD && layer != VisualLayer.FIREBALL);
     }
 
     private static void submitGpuImpact(final UUID warheadId, final Vec3 position,
@@ -686,31 +813,58 @@ public final class WarheadWorldRenderer {
     }
 
     private static void renderDebris(final LevelRenderContext context,
-        final PoseStack poseStack, final RenderFrame frame) {
+        final PoseStack poseStack, final RenderFrame frame, final WorldEffectParticles blastParticles) {
         if (frame.debris().isEmpty()) return;
-        poseStack.pushPose();
-        context.submitNodeCollector().submitCustomGeometry(poseStack,
-            WarheadRenderPipelines.HEAVY_SMOKE,
+        submitCloud(context, poseStack, blastParticles, WarheadRenderPipelines.NUCLEAR_SMOKE,
             (pose, buffer) -> renderDebrisTrails(pose, buffer, frame.debris(),
                 frame.cameraPosition(), frame.cameraOrientation()));
-        poseStack.popPose();
+        boolean hasDistant = false;
         for (DebrisFrame debris : frame.debris()) {
-            ClientDebrisBatchManager.RenderSample sample = debris.sample();
-            double distanceSquared = frame.cameraPosition().distanceToSqr(sample.position());
-            if (sample.scale() < 0.55F && distanceSquared > 64.0 * 64.0) continue;
-            Vec3 relative = sample.position().subtract(frame.cameraPosition());
+            if (debris.distantModel() != null) {
+                hasDistant = true;
+                continue;
+            }
             poseStack.pushPose();
-            poseStack.translate(relative.x, relative.y, relative.z);
-            poseStack.scale(sample.scale(), sample.scale(), sample.scale());
-            poseStack.mulPose(new Quaternionf().rotationXYZ(
-                (float) sample.spin().x * sample.age(),
-                (float) sample.spin().y * sample.age(),
-                (float) sample.spin().z * sample.age()));
-            poseStack.translate(-0.5, -0.5, -0.5);
-            context.submitNodeCollector().submitMovingBlock(poseStack,
-                debris.movingBlock(), 0);
+            positionFragment(poseStack, debris.sample(), frame.cameraPosition());
+            context.submitNodeCollector().submitMovingBlock(poseStack, debris.movingBlock(), 0);
             poseStack.popPose();
         }
+        if (!hasDistant) return;
+
+        // One atlas draw instead of resolving a separate render group for
+        // every face of every tumbling block. Preserve baked geometry, tint,
+        // lighting and rotation, including the holes in leaves and fences.
+        var colors = Minecraft.getInstance().getBlockColors();
+        context.submitNodeCollector().submitCustomGeometry(poseStack, RenderTypes.cutoutMovingBlock(),
+            (pose, buffer) -> {
+                var renderer = new ModelBlockRenderer(false, false, colors);
+                var poses = new PoseStack();
+                BlockQuadOutput output = (x, y, z, quad, instance) -> {
+                    poses.pushPose();
+                    poses.translate(x, y, z);
+                    buffer.putBakedQuad(poses.last(), quad, instance);
+                    poses.popPose();
+                };
+                for (DebrisFrame debris : frame.debris()) {
+                    if (debris.distantModel() == null) continue;
+                    poses.last().set(pose);
+                    positionFragment(poses, debris.sample(), frame.cameraPosition());
+                    var block = debris.movingBlock();
+                    renderer.tesselateBlock(output, 0, 0, 0, block, block.blockPos, block.blockState,
+                        debris.distantModel(), block.blockState.getSeed(block.randomSeedPos));
+                }
+            });
+    }
+
+    private static void positionFragment(PoseStack poses, ClientDebrisBatchManager.RenderSample sample,
+        Vec3 camera) {
+        poses.translate(sample.position().subtract(camera));
+        poses.scale(sample.scale(), sample.scale(), sample.scale());
+        poses.mulPose(new Quaternionf().rotationXYZ(
+            (float) sample.spin().x * sample.age(),
+            (float) sample.spin().y * sample.age(),
+            (float) sample.spin().z * sample.age()));
+        poses.translate(-0.5, -0.5, -0.5);
     }
 
     private static void renderDebrisTrails(final PoseStack.Pose pose,
@@ -719,7 +873,7 @@ public final class WarheadWorldRenderer {
         final Quaternionf cameraOrientation) {
         for (DebrisFrame debris : debrisFrames) {
             DebrisTrailRendererV7.render(pose, buffer, debris.sample(),
-                debris.trailColour(), cameraPosition, cameraOrientation);
+                debris.wind(), cameraPosition, cameraOrientation);
         }
     }
 
@@ -796,67 +950,16 @@ public final class WarheadWorldRenderer {
                 : "cpu_simulation_custom_gl_draw");
     }
 
-    private static void playReturnWaveSound(final ClientLevel level,
-        final ImpactVisualState state, final double age, final Vec3 listener) {
-        if (RETURN_WAVE_SOUND_PLAYED.contains(state.warheadId())) return;
-        float radiusScale = WarheadYieldScaling.radiusScale(
-            state.payloadType(), state.visualScale());
-        double returnStart = WarheadVisualMath.nuclearReturnWaveStartTicks(radiusScale);
-        double current = WarheadVisualMath.nuclearReturnWaveRadius(age, radiusScale);
-        if (current < 0.0) {
-            if (age < returnStart) {
-                RETURN_WAVE_PREVIOUS_RADIUS.remove(state.warheadId());
-                return;
-            }
-            /* A very slow frame may step across the final collapse entirely. */
-            current = 0.0;
-        }
-        Double sampledPrevious = RETURN_WAVE_PREVIOUS_RADIUS.put(state.warheadId(), current);
-        double previous = sampledPrevious == null
-            ? WarheadVisualMath.nuclearReturnWaveMaximumRadius(radiusScale)
-            : sampledPrevious;
-        double distance = listener.distanceTo(state.impactPosition());
-        /* Compare actual rendered-frame radii, not age-1. Large yields can drop
-           several simulation ticks between frames; the old one-tick sample could
-           skip the crossing and play late or not at all. */
-        if (previous >= distance && current < distance) {
-            level.playLocalSound(listener.x, listener.y, listener.z,
-                ModSoundEvents.PROTOTYPE_EXPLOSION_EXTREME, SoundSource.BLOCKS,
-                3.2F, 0.54F, false);
-            RETURN_WAVE_SOUND_PLAYED.add(state.warheadId());
-        }
-    }
-
-    private static int debrisTrailColour(
-        final ClientDebrisBatchManager.RenderSample sample) {
-        int hash = sample.batchId().hashCode() * 31 + sample.pieceIndex() * 0x45D9F3B;
-        int selector = Math.floorMod(hash, 100);
-        if (selector < 14) {
-            int dark = 70 + Math.floorMod(hash >>> 8, 55);
-            return dark << 16 | Math.min(132, dark + 3) << 8 | Math.min(140, dark + 9);
-        }
-        int tone = 202 + Math.floorMod(hash, 50);
-        int blue = Math.min(255, tone + 7);
-        return tone << 16 | Math.min(255, tone + 3) << 8 | blue;
-    }
-
-    private static double conventionalVisualRange(final float visualScale) {
-        if (visualScale < 0.49F) return 128.0;
-        if (visualScale < 0.82F) return 256.0;
-        if (visualScale < 1.19F) return 384.0;
-        return 512.0;
-    }
-
     private static double visualGroundDistance(final WarheadPayloadType payloadType,
         final float visualScale, final double rawDistance) {
         if (payloadType == WarheadPayloadType.NUCLEAR) return rawDistance;
-        return Math.min(rawDistance, conventionalVisualRange(visualScale));
+        return Math.min(rawDistance, WarheadVisualMath.airReach(false, visualScale));
     }
 
     private static float visualRangeFade(final WarheadPayloadType payloadType,
         final float visualScale, final double rawDistance) {
         if (payloadType == WarheadPayloadType.NUCLEAR) return 1.0F;
-        double limit = conventionalVisualRange(visualScale);
+        double limit = WarheadVisualMath.airReach(false, visualScale);
         if (rawDistance <= limit - 24.0) return 1.0F;
         return Mth.clamp((float) ((limit + 12.0 - rawDistance) / 36.0), 0.0F, 1.0F);
     }
@@ -884,6 +987,7 @@ public final class WarheadWorldRenderer {
     }
 
     private static double coneActivation(final WarheadFrame warhead) {
+        if (warhead.carried()) return WarheadVisualMath.diveCone(warhead.velocity());
         double speed = WarheadVisualMath.normalizedSpeed(warhead.velocity(),
             WarheadConstants.TRAJECTORY_SPEED_BLOCKS_PER_TICK * 1.65);
         return WarheadVisualMath.coneActivation(speed)
@@ -904,6 +1008,7 @@ public final class WarheadWorldRenderer {
 
     private static int sampledLight(final ClientLevel level, final Vec3 position) {
         BlockPos block = BlockPos.containing(position);
+        if (block.getY() > level.getMaxY() && level.dimensionType().hasSkyLight()) return LightCoordsUtil.pack(5, 15);
         if (!level.hasChunkAt(block)) return LightCoordsUtil.pack(5, 5);
         int packed = LightCoordsUtil.getLightCoords(level, block);
         return LightCoordsUtil.pack(
@@ -919,17 +1024,6 @@ public final class WarheadWorldRenderer {
             || direction.lengthSquared() < 1.0E-8F) return new Quaternionf();
         return new Quaternionf().rotationTo(
             new Vector3f(0.0F, 1.0F, 0.0F), direction.normalize());
-    }
-
-    private static float groundFrontierWidth(final double age,
-        final float scale, final float radiusScale) {
-        return (float) WarheadVisualMath.airShockwaveThickness(age, scale, radiusScale);
-    }
-
-    private static float groundFrontierAlpha(final double age,
-        final float scale, final float radiusScale) {
-        return Mth.clamp((float) (WarheadVisualMath.groundShockwaveAlpha(age, radiusScale)
-            * 0.74 * scale), 0.0F, 1.0F);
     }
 
     private static long mix64(long value) {
@@ -949,7 +1043,8 @@ public final class WarheadWorldRenderer {
         int spawnedParticlesPerTick,
         int culledParticles, int activeDebrisFragments, String activeRenderBackend) { }
 
-    private record WarheadFrame(Vec3 position, Vec3 velocity, float progress,
+    private record WarheadFrame(Vec3 position, Vec3 velocity, List<IcbmTrailSample> wake,
+        boolean carried, double heightAboveTarget, float progress,
         float elapsedTicks, float remainingTicks, int flightTicks, long visualSeed,
         WarheadYield yield, WarheadDeliveryMode deliveryMode, int clusterIndex,
         int clusterCount,
@@ -960,20 +1055,21 @@ public final class WarheadWorldRenderer {
         WarheadEffectProfile effectProfile, boolean renderVolumetrics,
         WarheadClientVisualProfile profile, WarheadMesh.Lod lod,
         List<TerrainShockfrontSpoke> shockfrontSpokes,
-        List<TerrainShockfrontNode> dustNodes, Vec3 ambientWind, long gameTime,
-        double rawGroundDistance, double groundDistance) { }
+        List<TerrainShockfrontNode> dustNodes, List<GroundDustFrontRenderer.Crest> crest,
+        List<BlastDustField.Parcel> dustField, Vec3 ambientWind, long gameTime,
+        double rawGroundDistance, double groundDistance, List<IcbmTrailSample> wake) { }
 
     private record CloudCluster(UUID leaderId, double ageTicks, float visualScale,
         long visualSeed, WarheadClientVisualProfile profile,
         Vec3 ambientWind, List<NuclearCloudSource> sources) { }
 
     private record DebrisFrame(ClientDebrisBatchManager.RenderSample sample,
-        MovingBlockRenderState movingBlock, int trailColour) { }
+        MovingBlockRenderState movingBlock, Vec3 wind, BlockStateModel distantModel) { }
 
-    private record RenderFrame(Vec3 cameraPosition, Quaternionf cameraOrientation,
+    private record RenderFrame(Vec3 cameraPosition, Quaternionf cameraOrientation, double farPlane,
         List<WarheadFrame> warheads, List<ImpactFrame> impacts,
         List<DebrisFrame> debris) {
         private static final RenderFrame EMPTY = new RenderFrame(Vec3.ZERO,
-            new Quaternionf(), List.of(), List.of(), List.of());
+            new Quaternionf(), 1024, List.of(), List.of(), List.of());
     }
 }

@@ -324,7 +324,8 @@ final class WarheadWorldSnapshotter {
                 cursor.set(worldX, y, worldZ))));
             if ((flags & (WarheadSnapshotFlags.AIR | WarheadSnapshotFlags.FLUID
                 | WarheadSnapshotFlags.LEAVES | WarheadSnapshotFlags.LOG
-                | WarheadSnapshotFlags.PLANK | WarheadSnapshotFlags.GLASS
+                | WarheadSnapshotFlags.PLANK | WarheadSnapshotFlags.WOOD_DETAIL
+                | WarheadSnapshotFlags.GLASS
                 | WarheadSnapshotFlags.COBBLE | WarheadSnapshotFlags.FRAGILE)) == 0) {
                 return y;
             }

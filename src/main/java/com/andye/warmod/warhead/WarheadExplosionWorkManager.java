@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead;
 
+import net.minecraft.world.entity.player.Player;
 import com.andye.warmod.diagnostics.WarModPerformanceDiagnostics;
 import com.andye.warmod.testtool.WarheadExplosionDropContext;
 import com.andye.warmod.scheduler.WarModServerWorkScheduler;
@@ -238,7 +239,7 @@ public final class WarheadExplosionWorkManager {
 		}
 		LevelWork levelWork = LEVELS.computeIfAbsent(level, ignored -> new LevelWork());
 		levelWork.entityBlasts.addLast(new EntityBlastWork(source, position,
-			NuclearTerrainProfile.forYield(yield).entityBlastRadius()));
+			NuclearTerrainProfile.forYield(yield).entityBlastRadius(), level.getGameTime(), yield.nuclear()));
 	}
 
 	/**
@@ -354,7 +355,7 @@ public final class WarheadExplosionWorkManager {
 		levelWork.addVoidVolume(work.voidVolume);
 		if (includeEntityBlast) {
 			levelWork.entityBlasts.addLast(new EntityBlastWork(
-				source, position, profile.entityBlastRadius()));
+				source, position, profile.entityBlastRadius(), level.getGameTime(), yield.nuclear()));
 		}
 		work.explosionContext = new FastExplosion(level, source, position, profile.entityBlastRadius());
 		return work;
@@ -589,11 +590,16 @@ public final class WarheadExplosionWorkManager {
 		private final float doubleRadius;
 		private @Nullable FastExplosion explosion;
 		private @Nullable ExplosionDamageCalculator calculator;
-		private List<Entity> entities = List.of();
-		private int index;
+		private record Arrival(Entity entity, int tick) { }
+		private final java.util.PriorityQueue<Arrival> arrivals = new java.util.PriorityQueue<>(
+			java.util.Comparator.comparingInt(Arrival::tick));
+		private final long startedAt;
+		private final boolean nuclear;
 
 		private EntityBlastWork(final @Nullable Entity source, final Vec3 center,
-			final float radius) {
+			final float radius, final long startedAt, final boolean nuclear) {
+			this.startedAt = startedAt;
+			this.nuclear = nuclear;
 			this.source = source;
 			this.center = center;
 			this.radius = radius;
@@ -612,15 +618,28 @@ public final class WarheadExplosionWorkManager {
 					center.z - doubleRadius - 1.0, center.x + doubleRadius + 1.0,
 					center.y + doubleRadius + 1.0, center.z + doubleRadius + 1.0);
 				/* Null exclusion intentionally keeps the owner eligible for its own blast. */
-				entities = level.getEntities(null, bounds);
+				for (Entity entity : level.getEntities(null, bounds)) {
+					if (entity.distanceToSqr(center) > doubleRadius * doubleRadius) continue;
+					arrivals.add(new Arrival(entity, entity instanceof Player ? 0 : arrival(entity)));
+				}
 			}
+			int age = (int)Math.max(0, level.getGameTime() - startedAt);
 			int processed = 0;
-			while (index < entities.size() && processed < 128
+			while (!arrivals.isEmpty() && arrivals.peek().tick() <= age && processed++ < 128
 				&& System.nanoTime() < deadline) {
-				apply(level, entities.get(index++));
-				processed++;
+				Entity entity = arrivals.remove().entity();
+				if (entity.isRemoved() || entity.level() != level
+					|| entity.distanceToSqr(center) > doubleRadius * doubleRadius) continue;
+				int due = arrival(entity);
+				if (due > age) arrivals.add(new Arrival(entity, entity instanceof Player ? age + 1 : due));
+				else apply(level, entity);
 			}
-			return index >= entities.size();
+			return arrivals.isEmpty();
+		}
+
+		private int arrival(final Entity entity) {
+			if (!nuclear) return 0;
+			return WarheadVisualMath.nuclearArrivalTick(entity.getEyePosition().distanceTo(center));
 		}
 
 		private void apply(final ServerLevel level, final Entity entity) {

@@ -62,8 +62,10 @@ public final class WarModClient implements ClientModInitializer {
 		ClientAcousticNetworking.register();
         com.andye.warmod.civildefence.client.CivilDefenceClient.register();
 		ClientWarheadNetworking.register();
+		com.andye.warmod.warhead.client.VoxyBlastBridge.register();
 		ClientNuclearTerrainObscurationNetworking.register();
 		ClientFireNetworking.register();
+		com.andye.warmod.fire.client.ClientFireLighting.register();
 		ClientFirearmNetworking.register();
 		ClientFireDebugNetworking.register();
 		ClientIcbmNetworking.register();
@@ -99,6 +101,7 @@ public final class WarModClient implements ClientModInitializer {
 		WarheadParticleClient.register();
 		GpuParticleEngine.register();
 		ClientPerformanceTelemetry.register();
+		com.andye.warmod.particle.WorldEffectParticles.registerCollection();
 		WarheadWorldRenderer.register();
 		NuclearTerrainObscurationRenderer.register();
 		FireWorldRenderer.register();
@@ -107,6 +110,7 @@ public final class WarModClient implements ClientModInitializer {
 		IcbmWorldRenderer.register();
         AntiAirWorldRenderer.register();
 		PhalanxTracerRenderer.register();
+		com.andye.warmod.particle.WorldEffectParticles.registerSubmission();
 		NuclearFlashOverlay.register();
 		DistantHorizonsCompat.register();
 		WarMod.LOGGER.info("War Mod client initialized.");

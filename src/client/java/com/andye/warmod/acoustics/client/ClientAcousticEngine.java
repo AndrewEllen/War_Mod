@@ -34,6 +34,8 @@ public final class ClientAcousticEngine {
 	private final PriorityQueue<ScheduledAcousticSound> scheduledSounds = new PriorityQueue<>(
 		Comparator.comparingLong(ScheduledAcousticSound::playbackClientTick)
 	);
+	// Bound long-lived voices independently of the short attack and echoes.
+	private final long[] rollUntil = new long[6];
 	private long clientTick;
 	private ClientLevel activeLevel;
 
@@ -73,6 +75,7 @@ public final class ClientAcousticEngine {
 	}
 
 	public void clear() {
+		java.util.Arrays.fill(rollUntil, 0L);
 		pendingEvents.clear();
 		scheduledSounds.clear();
 		activeLevel = null;
@@ -130,6 +133,13 @@ public final class ClientAcousticEngine {
 		AcousticEnvironment environment = AcousticEnvironmentCache.INSTANCE.probe(activeLevel,
 			sourcePosition, listenerEyePosition, definition.responseProfile(), clientTick);
 		double transmissionGain = environment.transmissionGain(definition.responseProfile());
+		if (payload.definitionId().equals(AcousticSounds.NUCLEAR_EXPLOSION_ID)
+			|| payload.definitionId().equals(AcousticSounds.NUCLEAR_IMPACT_THUD_ID)) {
+			// Use the stronger attenuation instead of counting the same wall twice.
+			transmissionGain = Math.min(transmissionGain,
+				com.andye.warmod.warhead.client.ClientWarheadVisualManager.localExposure(
+					Minecraft.getInstance(), sourcePosition));
+		}
 		double gain = unobstructedGain * transmissionGain;
 		AcousticDistanceSound playbackSound = soundForTransmission(
 			definition, distanceSound, environment);
@@ -144,10 +154,29 @@ public final class ClientAcousticEngine {
 				primaryPitch,
 				payload.randomSeed() ^ playbackSound.soundEventId().hashCode(), false));
 
-			if (payload.definitionId().equals(AcousticSounds.LARGE_EXPLOSION_ID)) {
+			if ((payload.definitionId().equals(AcousticSounds.LARGE_EXPLOSION_ID)
+				|| payload.definitionId().equals(AcousticSounds.NUCLEAR_EXPLOSION_ID))
+				&& !com.andye.warmod.warhead.client.ClientWarheadVisualManager.INSTANCE
+					.ownsPressureImpulse(payload.randomSeed(), sourcePosition)) {
 				ExplosionShakeManager.INSTANCE.add(payload.randomSeed(), listenerDistance, gain);
 			}
 			if (definition.responseProfile() == AcousticResponseProfile.EXPLOSION) {
+				if (!payload.definitionId().equals(AcousticSounds.ARTILLERY_FIRE_ID)) {
+					boolean nuclear = payload.definitionId().equals(AcousticSounds.NUCLEAR_EXPLOSION_ID);
+					BlastDecay roll = BlastDecay.roll(nuclear, payload.volume(), gain, primaryPitch,
+						listenerDistance, environment);
+					if (roll.gain() >= definition.minimumAudibleGain()) {
+						// Keep the last two channels available for large overlapping blasts.
+						for (int i = 0; i < (nuclear ? rollUntil.length : rollUntil.length - 2); i++) {
+							if (rollUntil[i] > clientTick) continue;
+							long start = clientTick + roll.delay();
+							rollUntil[i] = start + (long)Math.ceil((nuclear ? 490 : 244) / roll.pitch());
+							schedule(new ScheduledAcousticSound(start, sourcePosition, roll.sound(),
+								payload.soundSource(), roll.gain(), roll.pitch(), payload.randomSeed(), true));
+							break;
+						}
+					}
+				}
 				ShockwaveHearingManager.INSTANCE.schedule(payload.volume(), listenerDistance,
 					transmissionGain, clientTick + 1L);
 			}
@@ -187,7 +216,7 @@ public final class ClientAcousticEngine {
 		firstDelay = Math.min(40L, firstDelay);
 		double firstRatio = (0.075 + reflection * 0.16) * response.reflectionGain();
 		if (scheduleReflectedSound(payload, definition, sourcePosition, primaryGain,
-			response, listenerDistance, firstPath, firstDelay, firstRatio, 0x5EEDL)) {
+			response, listenerDistance, firstPath, firstDelay, firstRatio, environment.highFrequencyLoss(), 0x5EEDL)) {
 			added++;
 		}
 		if (added < response.maximumEchoes()
@@ -198,7 +227,7 @@ public final class ClientAcousticEngine {
 					definition.propagationSpeedBlocksPerSecond()));
 			double secondRatio = (0.040 + reflection * 0.060) * response.reflectionGain();
 			if (scheduleReflectedSound(payload, definition, sourcePosition, primaryGain,
-				response, listenerDistance, secondPath, secondDelay, secondRatio, 0xEC050L)) {
+				response, listenerDistance, secondPath, secondDelay, secondRatio, environment.highFrequencyLoss(), 0xEC050L)) {
 				added++;
 			}
 		}
@@ -220,7 +249,7 @@ public final class ClientAcousticEngine {
 				* response.reflectionGain();
 			if (scheduleReflectedSound(payload, definition, reflection.position(),
 				primaryGain * reflection.pathTransmission(), response,
-				directDistance, reflectedPath, delay, ratio,
+				directDistance, reflectedPath, delay, ratio, 1 - reflection.pathTransmission(),
 				reflection.position().hashCode())) added++;
 		}
 		return added;
@@ -230,7 +259,7 @@ public final class ClientAcousticEngine {
 		final AcousticSoundDefinition definition, final Vec3 playbackPosition,
 		final double primaryGain, final AcousticResponseProfile response,
 		final double directPath, final double reflectedPath,
-		final long delay, final double reflectionRatio, final long seedSalt) {
+		final long delay, final double reflectionRatio, final double loss, final long seedSalt) {
 		AcousticDistanceSound reflectedSound = definition.soundForDistance(reflectedPath)
 			.orElse(null);
 		if (reflectedSound == null) return false;
@@ -245,9 +274,17 @@ public final class ClientAcousticEngine {
 		float pitch = Math.max(0.10F, payload.pitch() * reflectedSound.pitchMultiplier()
 			* (response == AcousticResponseProfile.SIREN ? 1 : deterministicPitch(payload.randomSeed()))
 			* (response == AcousticResponseProfile.SIREN ? 1 : response == AcousticResponseProfile.EXPLOSION ? 0.94F : 0.955F));
+		var sound = reflectedSound.soundEventId();
+		if (response == AcousticResponseProfile.EXPLOSION) {
+			BlastDecay echo = BlastDecay.reflection(directPath, reflectedPath, loss, volume, pitch);
+			if (echo.gain() < definition.minimumAudibleGain()) return false;
+			sound = echo.sound();
+			volume = echo.gain();
+			pitch = echo.pitch();
+		}
 		schedule(new ScheduledAcousticSound(clientTick + delay, playbackPosition,
-			reflectedSound.soundEventId(), payload.soundSource(), (float) volume, pitch,
-			payload.randomSeed() ^ reflectedSound.soundEventId().hashCode() ^ seedSalt, true));
+			sound, payload.soundSource(), (float) volume, pitch,
+			payload.randomSeed() ^ sound.hashCode() ^ seedSalt, true));
 		return true;
 	}
 

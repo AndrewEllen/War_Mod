@@ -25,7 +25,13 @@ public record ClientboundWarheadClientControlPayload(Action action, float value)
         SET_DEBRIS_HORIZONTAL(11),
         SET_DEBRIS_VERTICAL(12),
         RESET_DEBRIS(13),
-        DEBRIS_STATUS(14);
+        DEBRIS_STATUS(14),
+        PREVIEW_NUCLEAR(15),
+        PREVIEW_CONVENTIONAL(16),
+        PREVIEW_SPEED(17),
+        PREVIEW_AGE(18),
+        PREVIEW_CLEAR(19),
+        SET_FIRE_LIGHTING(20);
 
         private final int id;
 

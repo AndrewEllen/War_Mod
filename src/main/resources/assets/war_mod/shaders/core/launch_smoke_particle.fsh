@@ -11,10 +11,14 @@ out vec4 fragColor;
 
 void main() {
     vec4 smoke = texture(Sampler0, texCoord0);
-    // Preserve the explosion sprite's irregular silhouette and internal detail,
-    // but map its soot-grey values into pale rocket exhaust/steam.
-    smoke.rgb = mix(vec3(0.78), vec3(1.0), smoke.rgb);
-    vec4 color = smoke * vertexColor * ColorModulator;
+    // A dense launch cloud can put dozens of lobes along one ray. Feather
+    // each edge before blending and keep the small warm vent distinct.
+    vec2 p = 2.0 * texCoord0 - 1.0;
+    float density = (1.0 - smoothstep(0.08, 0.96, dot(p, p))) * (0.19 + 0.19 * smoke.r);
+    float heat = smoothstep(0.04, 0.125, vertexColor.r - vertexColor.b);
+    vec3 steam = mix(vec3(0.55,0.59,0.68),vec3(0.93,0.69,0.44),heat);
+    vec4 color = vec4(steam * (0.81 + 0.18*smoke.r - 0.12*p.y), smoke.a * density)
+        * vertexColor * ColorModulator;
     // Vanilla's 0.1 alpha cutoff makes faint incoming/outgoing LOD cohorts
     // pop. Keep the same smoke sprite but preserve its gradual optical fade.
     if (color.a < 0.003) discard;

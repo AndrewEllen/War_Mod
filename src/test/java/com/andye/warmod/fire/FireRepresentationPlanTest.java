@@ -108,22 +108,35 @@ final class FireRepresentationPlanTest {
     }
 
     @Test
-    void closeDetailAddsOverlapWithoutChangingDistantPlans() {
+    void closeDetailRetainsDenseParticlesWithinTheNativeDrawBudget() {
         FireVisualCell near = exactNearCell(0.5F);
         CellPlan baseline = FireRepresentationPlan.plan(near, 80, 1, 1, 0);
         CellPlan close = FireRepresentationPlan.plan(near, 80, 1, 1, 0, 1);
-        assertTrue(close.flames().size() > baseline.flames().size());
-        assertTrue(close.representedFlameArea() > baseline.representedFlameArea());
+        assertTrue(close.flames().size() >= baseline.flames().size());
+        assertTrue(close.flames().size() <= 24);
+        assertTrue(close.smoke().size() <= 5);
+        assertEquals(close.representedFlameArea(), baseline.representedFlameArea());
+        assertEquals(FireRepresentationPlan.equivalentArea(baseline.flames()),
+            FireRepresentationPlan.equivalentArea(close.flames()), 0.001);
         assertTrue(close.flames().getFirst().radius() <= baseline.flames().getFirst().radius(),
-            "Near density comes from overlapping detail rather than oversized cards");
-        assertTrue(close.flames().getFirst().opacity() < baseline.flames().getFirst().opacity(),
-            "Close flames retain the requested layered transparency");
+            "Near detail must stay inside its surface envelope");
+        assertEquals(baseline.flames().getFirst().opacity(), close.flames().getFirst().opacity(),
+            "Approaching the fire must not wash out its flame opacity");
         assertEquals(FireRepresentationPlan.plan(cell(), 12, 1, 1, 3),
             FireRepresentationPlan.plan(cell(), 12, 1, 1, 3, 1));
         assertEquals(1.0F, FireRepresentationPlan.closeDetailWeight(15));
         assertEquals(0.0F, FireRepresentationPlan.closeDetailWeight(30));
         assertTrue(Math.abs(FireRepresentationPlan.closeDetailWeight(22.49)
             - FireRepresentationPlan.closeDetailWeight(22.51)) < 0.003F);
+    }
+
+    @Test void approachingAnExactFireKeepsItsParticlesAndTheirLocalHeat() {
+        FireVisualCell source = exactNearCell(0.5F);
+        CellPlan distant = FireRepresentationPlan.plan(source, 200, 1, 1, 0, 0);
+        CellPlan close = FireRepresentationPlan.plan(source, 1000, 1, 1, 0, 1);
+        assertEquals(distant.flames(), close.flames(), "proximity must not replace or enlarge the particle field");
+        assertTrue(close.flames().size() > 8, "retain the original dense flame field");
+        assertTrue(close.flames().stream().allMatch(card -> card.heat() == source.maximumHeat()));
     }
 
     private static FireVisualCell cell() {

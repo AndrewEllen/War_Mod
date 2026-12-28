@@ -103,9 +103,10 @@ public final class WarMod implements ModInitializer {
         WarheadPreparationTicketType.register();
         WarheadPreparationLeaseManager.registerLifecycle();
         WarheadPreparationCoordinator.registerLifecycle();
+        // Process the advancing wave before crater writes consume this tick's budget.
+        WarheadExplosionWorkManager.registerLifecycle();
         WarheadPreparedCommitManager.registerLifecycle();
         com.andye.warmod.warhead.WarheadImpactChunkLeaseManager.registerLifecycle();
-        WarheadExplosionWorkManager.registerLifecycle();
         WarheadGlassShockwaveManager.registerLifecycle();
         NuclearTerrainObscurationEmitter.registerLifecycle();
         FireWindEngine.registerLifecycle();

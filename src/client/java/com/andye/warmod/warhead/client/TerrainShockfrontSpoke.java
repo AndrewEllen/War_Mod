@@ -10,6 +10,7 @@ public final class TerrainShockfrontSpoke {
 
 	private final double angle;
 	private final List<TerrainShockfrontNode> nodes = new ArrayList<>();
+	private List<TerrainShockfrontNode> snapshot = List.of();
 	private int nextSampleIndex = 1;
 	private int reachedNodeCount;
 	private int frontierIndex = -1;
@@ -24,25 +25,9 @@ public final class TerrainShockfrontSpoke {
 	}
 
 	public synchronized List<TerrainShockfrontNode> snapshotNodes() {
-		return List.copyOf(this.nodes);
-	}
-
-	/** Append only the terrain nodes crossed by a shrinking return-wave band. */
-	public synchronized int appendNodesInDistanceBandDescending(final double outerDistance,
-		final double innerDistance, final List<TerrainShockfrontNode> destination,
-		final int maximumNodes) {
-		if (destination == null || maximumNodes <= 0 || this.nodes.isEmpty()
-			|| !Double.isFinite(outerDistance) || !Double.isFinite(innerDistance)) return 0;
-		int added = 0;
-		for (int index = this.nodes.size() - 1; index >= 0 && added < maximumNodes; index--) {
-			TerrainShockfrontNode node = this.nodes.get(index);
-			double distance = node.cumulativePathDistance();
-			if (distance > outerDistance) continue;
-			if (distance < innerDistance) break;
-			destination.add(node);
-			added++;
-		}
-		return added;
+		// This is an append-only path. Mutable node state is shared as before.
+		if (snapshot.size() != nodes.size()) snapshot = List.copyOf(nodes);
+		return snapshot;
 	}
 
 	synchronized int nextSampleIndex() {

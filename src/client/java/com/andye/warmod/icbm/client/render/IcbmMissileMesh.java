@@ -127,6 +127,24 @@ public final class IcbmMissileMesh {
         };
     }
 
+    static float jointOffset(WarheadYield yield) {
+        return (separationY(yield) - originY(yield, Section.FULL))
+            * IcbmVisualGeometry.TOTAL_VISUAL_HEIGHT / sourceHeight(yield);
+    }
+
+    static float noseOffset(WarheadYield yield) {
+        return sectionOffset(yield, Section.WARHEAD);
+    }
+
+    public static float boosterOffset(WarheadYield yield) {
+        return sectionOffset(yield, Section.STAGE);
+    }
+
+    private static float sectionOffset(WarheadYield yield, Section section) {
+        return (originY(yield, section) - originY(yield, Section.FULL))
+            * IcbmVisualGeometry.TOTAL_VISUAL_HEIGHT / sourceHeight(yield);
+    }
+
     private static float originY(final WarheadYield yield, final Section section) {
         if (section == Section.STAGE) return switch (yield) {
             case HIGH_EXPLOSIVE -> -3.575F;

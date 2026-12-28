@@ -36,6 +36,20 @@ public record IcbmFlightPlan(UUID missileId, UUID ownerPlayerId, MissileAffiliat
             boostTicks, coastTicks, visualSeed, payloadType);
     }
 
-    public int separationTick() { return ignitionTicks + boostTicks + coastTicks; }
+    /** Engine cutoff, physical staging, and the handoff to the terminal entity are distinct. */
+    public int burnoutTick() { return ignitionTicks + boostTicks; }
+    public int stageReleaseTick() {
+        // Release just before the crest while the vehicle still has a little upward motion.
+        double up = IcbmTrajectory.coastInitialVelocity(this).y;
+        double down = -IcbmTrajectory.velocity(this, separationTick()).y;
+        double crest = Math.clamp(up / (up + down), 0, 1);
+        return burnoutTick() + Math.clamp((int) Math.round(coastTicks * (crest - .045)), 1, coastTicks - 1);
+    }
+    public int separationTick() { return burnoutTick() + coastTicks; }
+    public Vec3 terminalVelocity() { return IcbmTrajectory.velocity(this, separationTick()); }
+    public int terminalTicks() {
+        return com.andye.warmod.warhead.WarheadTrajectory.terminalFlightTicks(
+            separationPosition, intendedTarget, terminalVelocity());
+    }
     public int totalCarrierTicks() { return separationTick(); }
 }

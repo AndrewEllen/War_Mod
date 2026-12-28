@@ -34,6 +34,7 @@ public final class FireVisualRepresentationBuilder {
         if (validPatches.isEmpty()) return Representation.empty();
         List<HostSample> hosts = aggregateHosts(validPatches);
         Map<Long, Float> hostEnergy = hostEnergy(validPatches);
+        Map<Long, Float> clumps = new HashMap<>();
         ArrayList<FireVisualCell> cells = new ArrayList<>();
         EnumMap<FireVisualBand, Integer> sourceHosts = new EnumMap<>(FireVisualBand.class);
         EnumMap<FireVisualBand, Integer> cellCounts = new EnumMap<>(FireVisualBand.class);
@@ -45,8 +46,8 @@ public final class FireVisualRepresentationBuilder {
                 band.contains(host.position().distanceTo(viewer))).count();
             sourceHosts.put(band, bandHostCount);
             BandResult result = switch (band) {
-                case PATCH -> buildPatches(validPatches, viewer, hostEnergy);
-                case HOST -> buildHosts(hosts, viewer, hostEnergy);
+                case PATCH -> buildPatches(validPatches, viewer, hostEnergy, clumps);
+                case HOST -> buildHosts(hosts, viewer, hostEnergy, clumps);
                 case LOCAL, FAR, HORIZON -> buildAggregateBand(band, hosts, viewer);
             };
             cells.addAll(result.cells());
@@ -54,31 +55,32 @@ public final class FireVisualRepresentationBuilder {
             cellSizes.put(band, band.preferredCellSize());
             omittedCells.put(band, result.omittedCells());
         }
-        cells.sort(Comparator.comparingInt((FireVisualCell cell) -> cell.band().wireId())
-            .thenComparingLong(FireVisualCell::id));
+        // Bands are appended in wire order, each already sorted by cell id.
         return new Representation(List.copyOf(cells), FireVisualBand.COMPLETE_MASK,
             hosts.size(), Map.copyOf(sourceHosts), Map.copyOf(cellCounts),
             Map.copyOf(cellSizes), Map.copyOf(omittedCells));
     }
 
     private static BandResult buildPatches(final List<FireCellSnapshot> patches,
-        final Vec3 viewer, final Map<Long, Float> hostEnergy) {
+        final Vec3 viewer, final Map<Long, Float> hostEnergy, final Map<Long, Float> clumps) {
         ArrayList<FireVisualCell> candidates = new ArrayList<>();
         for (FireCellSnapshot patch : patches) {
             if (!FireVisualBand.PATCH.contains(patch.anchor().position().distanceTo(viewer)))
                 continue;
-            candidates.add(patchCell(patch, clumpStrength(patch.anchor().host(), hostEnergy)));
+            candidates.add(patchCell(patch, clumps.computeIfAbsent(patch.anchor().host().asLong(),
+                key -> clumpStrength(patch.anchor().host(), hostEnergy))));
         }
         candidates.sort(Comparator.comparingLong(FireVisualCell::id));
         return new BandResult(List.copyOf(candidates), 0);
     }
 
     private static BandResult buildHosts(final List<HostSample> hosts,
-        final Vec3 viewer, final Map<Long, Float> hostEnergy) {
+        final Vec3 viewer, final Map<Long, Float> hostEnergy, final Map<Long, Float> clumps) {
         ArrayList<FireVisualCell> candidates = new ArrayList<>();
         for (HostSample host : hosts) {
             if (!FireVisualBand.HOST.contains(host.position().distanceTo(viewer))) continue;
-            candidates.add(hostCell(host, clumpStrength(host.host(), hostEnergy)));
+            candidates.add(hostCell(host, clumps.computeIfAbsent(host.host().asLong(),
+                key -> clumpStrength(host.host(), hostEnergy))));
         }
         // Packet capacity is handled by FireNetworking's atomic pages. Dropping
         // hosts here removes burning ground; particle LOD owns the draw cost.

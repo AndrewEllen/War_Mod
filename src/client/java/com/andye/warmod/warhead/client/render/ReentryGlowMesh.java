@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead.client.render;
 
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.minecraft.util.Mth;
@@ -52,7 +53,7 @@ public final class ReentryGlowMesh {
 		final float u, final float v, final double heat, final double shimmer) {
 		int alpha = Mth.clamp((int)(255.0 * (0.30 + 0.27 * heat) * heat * shimmer * vertex.flicker), 0, 255);
 		buffer.addVertex(pose, vertex.x, vertex.y, vertex.z).setColor(255, 250, 224, alpha)
-			.setUv(u, v).setOverlay(0).setLight(0xF000F0).setNormal(pose, vertex.x, vertex.y - 0.48F, vertex.z);
+			.setUv(u, v).setOverlay(OverlayTexture.NO_OVERLAY).setLight(0xF000F0).setNormal(pose, vertex.x, vertex.y - 0.48F, vertex.z);
 	}
 
 	private record VertexData(float x, float y, float z, float flicker) { }

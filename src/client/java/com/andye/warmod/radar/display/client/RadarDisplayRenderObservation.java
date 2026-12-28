@@ -93,7 +93,7 @@ public record RadarDisplayRenderObservation(
                     elapsed,
                     terminal.flightTicks(),
                     terminal.clusterIndex(),
-                    terminal.clusterCount()
+                    terminal.clusterCount(), terminal.inheritedVelocity()
                 ));
             }
 

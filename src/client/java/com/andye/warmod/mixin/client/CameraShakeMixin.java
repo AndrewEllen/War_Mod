@@ -24,7 +24,8 @@ public abstract class CameraShakeMixin {
 	@Inject(method = "update", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/Camera;calculateFov(F)F", shift = At.Shift.BEFORE))
 	private void warMod$applyAcousticShake(final DeltaTracker deltaTracker, final CallbackInfo ci) {
 		Minecraft minecraft = Minecraft.getInstance();
-		if (minecraft.level == null || minecraft.player == null || minecraft.isPaused() || !minecraft.mouseHandler.isMouseGrabbed()) return;
+		if (minecraft.level == null || minecraft.player == null || minecraft.isPaused()
+			|| (!minecraft.mouseHandler.isMouseGrabbed() && !Boolean.getBoolean("war_mod.backgroundReview"))) return;
 		ExplosionShakeSample sample = ExplosionShakeManager.INSTANCE.sample(deltaTracker.getGameTimeDeltaPartialTick(true));
 		if (sample == ExplosionShakeSample.ZERO) return;
 		this.setRotation(this.yRot() + sample.yaw(), this.xRot() + sample.pitch());

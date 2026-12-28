@@ -3,9 +3,12 @@ package com.andye.warmod.warhead.client.render;
 import com.andye.warmod.diagnostics.client.ClientPerformanceTelemetry;
 import com.andye.warmod.particle.gpu.GpuParticleEngine;
 import com.andye.warmod.fire.client.ClientFireVisualManager;
+import com.andye.warmod.fire.client.ClientFireLighting;
 import com.andye.warmod.fire.client.render.FireWorldRenderer;
 import com.andye.warmod.fire.network.FireVisualBand;
 import com.andye.warmod.warhead.client.WarheadDebrisTuning;
+import com.andye.warmod.warhead.client.WarheadEffectPreview;
+import com.andye.warmod.warhead.WarheadPayloadType;
 import com.andye.warmod.warhead.network.ClientboundWarheadClientControlPayload;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
@@ -17,7 +20,31 @@ public final class WarheadClientControlHandler {
     public static void accept(final ClientboundWarheadClientControlPayload payload) {
         if (payload == null || !payload.isWellFormed()) return;
         switch (payload.action()) {
+            case SET_FIRE_LIGHTING -> {
+                ClientFireLighting.enabled(payload.value() > 0.5F);
+                feedback("Fire lighting " + (ClientFireLighting.enabled() ? "on" : "off"));
+            }
             case STATUS -> status();
+            case PREVIEW_NUCLEAR -> {
+                WarheadEffectPreview.start(WarheadPayloadType.NUCLEAR, payload.value());
+                feedback("Nuclear visual preview started 180 blocks ahead. /warmod render preview <pause|play|speed|age|clear>");
+            }
+            case PREVIEW_CONVENTIONAL -> {
+                WarheadEffectPreview.start(WarheadPayloadType.CONVENTIONAL);
+                feedback("Conventional visual preview started 180 blocks ahead.");
+            }
+            case PREVIEW_SPEED -> {
+                WarheadEffectPreview.speed(payload.value());
+                feedback("Effect preview speed: " + payload.value() + "x");
+            }
+            case PREVIEW_AGE -> {
+                WarheadEffectPreview.seek(payload.value());
+                feedback("Effect preview age: " + payload.value() + " animation ticks");
+            }
+            case PREVIEW_CLEAR -> {
+                WarheadEffectPreview.clear();
+                feedback("Effect preview cleared.");
+            }
             case SET_CPU_MODE_PACKED -> {
                 WarheadRenderSettings.setParticleRenderer(
                     WarheadRenderSettings.ParticleRenderer.PACKED);
@@ -108,6 +135,7 @@ public final class WarheadClientControlHandler {
         ClientPerformanceTelemetry.DebugSnapshot performance =
             ClientPerformanceTelemetry.debugSnapshot();
         FireWorldRenderer.FireRenderStats fire = FireWorldRenderer.debugStats();
+        FireWorldRenderer.FireDrawStats drawn = FireWorldRenderer.drawStats();
         java.util.Map<FireVisualBand, Integer> bands =
             ClientFireVisualManager.INSTANCE.cellCounts(Minecraft.getInstance().level);
         java.util.Map<GpuParticleEngine.VisualLayer,
@@ -136,6 +164,14 @@ public final class WarheadClientControlHandler {
             + fire.cpuSmokeCards() + " GPU emitters flame/smoke="
             + scheduledEmitters(schedules, GpuParticleEngine.VisualLayer.FLAMES) + "/"
             + scheduledEmitters(schedules, GpuParticleEngine.VisualLayer.SMOKE));
+        feedback("War Mod fire actually drawn flame/smoke/ember=" + drawn.flames() + "/"
+            + drawn.smoke() + "/" + drawn.embers() + " rejected offscreen/overlap="
+            + drawn.offscreen() + "/" + drawn.overdrawRejected());
+        var lights = ClientFireLighting.stats();
+        feedback("War Mod fire lighting=" + lights.enabled() + " sources=" + lights.sources()
+            + "/16 candidates=" + lights.candidates() + " changesThisTick/total="
+            + lights.changedThisTick() + "/" + lights.totalChanges()
+            + " selectionMs=" + format(lights.selectionMillis()));
         feedback("War Mod quality requested=" + format(WarheadRenderSettings.qualityScale())
             + " effectiveAdaptive=" + format(gpu.adaptiveQuality())
             + " hardParticles=" + gpu.capacity()
@@ -153,6 +189,10 @@ public final class WarheadClientControlHandler {
             + Minecraft.getInstance().getFps()
             + " fireExtractionMs p95/max=" + format(fireTiming.p95Millis()) + "/"
             + format(fireTiming.maximumMillis()));
+        if (Boolean.getBoolean("war_mod.backgroundReview"))
+            feedback("War Mod background review mouseCaptured="
+                + Minecraft.getInstance().mouseHandler.isMouseGrabbed()
+                + " windowActive=" + Minecraft.getInstance().isWindowActive());
     }
 
     private static String layerRoute(final GpuParticleEngine.DebugSnapshot gpu,

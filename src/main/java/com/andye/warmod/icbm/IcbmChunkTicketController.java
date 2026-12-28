@@ -3,7 +3,6 @@ package com.andye.warmod.icbm;
 import com.andye.warmod.WarMod;
 import com.andye.warmod.warhead.WarheadImpactChunkLeaseManager;
 import com.andye.warmod.warhead.WarheadPreImpactPreparationManager;
-import com.andye.warmod.warhead.WarheadTrajectory;
 import com.andye.warmod.warhead.WarheadYield;
 import com.andye.warmod.warhead.WarheadYieldRegistry;
 import java.util.HashSet;
@@ -160,8 +159,7 @@ public final class IcbmChunkTicketController {
             0L,
             plan.separationTick() - elapsed
         );
-        int terminalTicks = WarheadTrajectory.terminalFlightTicks(
-            plan.separationPosition(), plan.intendedTarget());
+        int terminalTicks = plan.terminalTicks();
         long ticksUntilImpact = ticksUntilSeparation + terminalTicks;
         long requestedTicks = ticksUntilImpact + IcbmConstants.IMPACT_CHUNK_TAIL_TICKS;
         int leaseTicks = (int)Math.min(

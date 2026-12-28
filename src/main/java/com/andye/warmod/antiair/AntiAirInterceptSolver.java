@@ -35,50 +35,30 @@ public final class AntiAirInterceptSolver {
             return Optional.empty();
         }
 
-        for (
-            long targetTime = earliest;
-            targetTime <= latest;
-            targetTime += AntiAirConstants.INTERCEPT_SAMPLE_STEP_TICKS
-        ) {
-            AntiAirInterceptSolution solution =
-                exactRouteFor(
-                    burnout,
-                    burnoutGameTime,
-                    selection,
-                    targetTime
-                );
-
-            if (solution != null) {
-                return Optional.of(solution);
+        // Prefer a meeting above the vertical climb. A low crossing on a
+        // rising track can be feasible but forces an immediate hairpin. Keep
+        // it as a fallback if the higher arc isn't reachable in this window.
+        AntiAirInterceptSolution first = null;
+        for (long time = earliest; ; time = Math.min(latest, time + AntiAirConstants.INTERCEPT_SAMPLE_STEP_TICKS)) {
+            var candidate = exactRouteFor(burnout, burnoutGameTime, selection, time);
+            if (candidate != null) {
+                if (first == null) first = candidate;
+                Vec3 end = candidate.perfectInterceptPosition();
+                double across = AntiAirTargetSelector.horizontal(burnout, end);
+                if (end.y - burnout.y >= across * 0.55 || candidate.targetVelocityAtIntercept().y <= 0) {
+                    return Optional.of(candidate);
+                }
             }
+            if (time == latest) break;
         }
-
-        if (
-            (latest - earliest)
-                % AntiAirConstants.INTERCEPT_SAMPLE_STEP_TICKS
-                != 0
-        ) {
-            AntiAirInterceptSolution solution =
-                exactRouteFor(
-                    burnout,
-                    burnoutGameTime,
-                    selection,
-                    latest
-                );
-
-            if (solution != null) {
-                return Optional.of(solution);
-            }
-        }
-
-        return Optional.empty();
+        return Optional.ofNullable(first);
     }
 
     /**
      * Produces the best finite powered attempt available inside the same
      * near-term interception horizon.
      *
-     * The returned route itself is physically valid: no more than 500 blocks,
+     * The returned route stays within the powered arc budget,
      * no faster than six blocks per tick and no longer than the powered-flight
      * timeout. It may end short of the projected target point, which is why the
      * chance of interception can be low. The live fuse check can still score a
@@ -240,13 +220,14 @@ public final class AntiAirInterceptSolver {
             return null;
         }
 
+        // Most of a long incoming track is outside the playable route.
+        // Skip curve sampling until its endpoints are inside the budget.
+        double limit = Math.min(AntiAirConstants.MAX_POWERED_INTERCEPT_ARC_BLOCKS,
+            duration * AntiAirConstants.MAXIMUM_INTERCEPTOR_SPEED_BLOCKS_PER_TICK);
+        if (target.distanceToSqr(burnout) > limit * limit) return null;
+
         AntiAirRoute route =
-            rawRoute(
-                burnout,
-                target,
-                velocity,
-                duration
-            );
+            rawRoute(burnout, target, duration);
 
         double arcLength =
             route.arcLength();
@@ -347,12 +328,7 @@ public final class AntiAirInterceptSolver {
         }
 
         AntiAirRoute raw =
-            rawRoute(
-                burnout,
-                target,
-                velocity,
-                duration
-            );
+            rawRoute(burnout, target, duration);
 
         double originalArcLength =
             raw.arcLength();
@@ -442,44 +418,29 @@ public final class AntiAirInterceptSolver {
         );
     }
 
-    private static AntiAirRoute rawRoute(
+    static AntiAirRoute rawRoute(
         final Vec3 burnout,
         final Vec3 target,
-        final Vec3 targetVelocity,
         final int duration
     ) {
-        Vec3 approach =
-            targetVelocity.lengthSqr() < 1.0E-8
-                ? target.subtract(burnout)
-                : targetVelocity;
-
-        approach =
-            approach.lengthSqr() < 1.0E-8
-                ? new Vec3(0.0, 0.0, 1.0)
-                : approach.normalize();
-
-        double control =
-            Math.min(
-                120.0,
-                Math.max(
-                    24.0,
-                    burnout.distanceTo(target) * 0.28
-                )
-            );
-
-        return new AntiAirRoute(
-            burnout,
-            burnout.add(
-                0.0,
-                Math.min(96.0, control),
-                0.0
-            ),
-            target.subtract(
-                approach.scale(control)
-            ),
-            target,
-            duration
-        );
+        Vec3 chord = target.subtract(burnout);
+        double distance = chord.length();
+        double across = Math.hypot(chord.x, chord.z);
+        // Cubic handles are in blocks. The first tangent matches the last
+        // vertical boost frame. Put the bend in the upper portion of the
+        // curve rather than aiming sideways just as the boost ends.
+        double ascent = AntiAirConstants.VERTICAL_ASCENT_ABOVE_SEA_OR_LAUNCH_BLOCKS
+            / AntiAirConstants.BOOST_TICKS;
+        double lift = Math.min(distance * 0.65, duration * ascent / 3);
+        double bank = Math.min(across * 0.50, duration * 1.72);
+        Vec3 up = burnout.add(0, lift, 0);
+        double climb = Math.max(0, chord.y);
+        double shoulder = Math.min(across * 0.24, duration * 0.74);
+        double y = burnout.y + Math.max(lift, climb * 0.73 + shoulder)
+            + Math.min(0, chord.y) * 0.22;
+        Vec3 upper = new Vec3(target.x, y, target.z);
+        if (across > 0.001) upper = upper.add(-chord.x * bank / across, 0, -chord.z * bank / across);
+        return new AntiAirRoute(burnout, up, upper, target, duration);
     }
 
     private static double peakSpeed(

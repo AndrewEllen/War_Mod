@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead.client.render;
 
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import com.andye.warmod.warhead.client.TerrainRingSampler.RingSample;
 import com.andye.warmod.warhead.client.TerrainShockfrontNode;
 import com.andye.warmod.warhead.client.TerrainShockfrontSpoke;
@@ -122,7 +123,7 @@ public final class TerrainShockwaveRenderer {
 		buffer.addVertex(pose, (float) (x - center.x), (float) (y - center.y), (float) (z - center.z))
 			.setColor(red, green, blue, alpha)
 			.setUv(u, v)
-			.setOverlay(0)
+			.setOverlay(OverlayTexture.NO_OVERLAY)
 			.setLight(0xF000F0)
 			.setNormal(pose, 0.0F, 1.0F, 0.0F);
 	}

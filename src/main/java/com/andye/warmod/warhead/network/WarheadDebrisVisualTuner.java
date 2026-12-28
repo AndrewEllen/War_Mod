@@ -101,15 +101,24 @@ final class WarheadDebrisVisualTuner {
 
         double horizontal = Math.sqrt(velocityX * velocityX + velocityZ * velocityZ);
         if (nuclear) {
-            /* Nuclear debris semantics are intentionally unchanged. */
-            double maximumHorizontal = 0.58 + 0.34 / Math.sqrt(Math.max(1, parts.size()));
+            // Preserve differences in launch angle after grouping. Scale
+            // both axes together if a large chunk would exceed the cap.
+            double mass = 1 / Math.sqrt(Math.max(1, parts.size()));
+            double strength = Mth.clamp(visualScale / 1.82, 1, 1.96);
+            double maximumHorizontal = (0.82 + 0.45 * mass) * strength;
             if (horizontal > maximumHorizontal) {
                 double factor = maximumHorizontal / horizontal;
                 velocityX *= factor;
                 velocityZ *= factor;
+                velocityY *= factor;
             }
-            double maximumVertical = 0.42 + 0.34 / Math.sqrt(Math.max(1, parts.size()));
-            velocityY = Mth.clamp(velocityY, 0.10, maximumVertical);
+            double maximumVertical = (0.74 + 0.44 * mass) * strength;
+            if (velocityY > maximumVertical) {
+                double factor = maximumVertical / velocityY;
+                velocityX *= factor;
+                velocityZ *= factor;
+                velocityY = maximumVertical;
+            }
         } else {
             /* Grouping keeps the weighted momentum. Only add the radial component
                required to leave the shared opaque core before it clears. */

@@ -1,11 +1,15 @@
 package com.andye.warmod.warhead.client;
 
+import com.andye.warmod.warhead.client.audio.TerminalRushLoopSound;
+import com.andye.warmod.acoustics.ModSoundEvents;
 import com.andye.warmod.acoustics.client.ExplosionShakeManager;
+import com.andye.warmod.warhead.WarheadImpactEvent;
 import com.andye.warmod.diagnostics.client.ClientPerformanceTelemetry;
 import com.andye.warmod.warhead.WarheadConstants;
 import com.andye.warmod.warhead.WarheadEffectProfile;
 import com.andye.warmod.warhead.WarheadPayloadType;
 import com.andye.warmod.warhead.WarheadVisualMath;
+import com.andye.warmod.warhead.WarheadYield;
 import com.andye.warmod.warhead.WarheadYieldScaling;
 import com.andye.warmod.warhead.client.render.ConventionalBlastParticleRenderer;
 import com.andye.warmod.warhead.client.render.NuclearParticleCloudRenderer;
@@ -84,7 +88,7 @@ public final class ClientWarheadVisualManager {
 			double dz = existing.impactPosition().z - payload.impactZ();
 			if (dx * dx + dy * dy + dz * dz <= 1.0E-6) return;
 		}
-		this.activeWarheads.remove(payload.warheadId());
+		WarheadVisualState flight = this.activeWarheads.remove(payload.warheadId());
 		this.activeImpacts.remove(payload.warheadId());
 		this.volumetricImpacts.remove(payload.warheadId());
 		this.deliveredVisualShake.remove(payload.warheadId());
@@ -95,6 +99,7 @@ public final class ClientWarheadVisualManager {
 			|| prepared.impactPosition().distanceToSqr(incomingPosition) > 16.0)) prepared = null;
 		long constructionStarted = System.nanoTime();
 		ImpactVisualState incoming = ImpactVisualState.fromPayload(payload, prepared);
+		incoming.inheritWake(flight);
 		ClientPerformanceTelemetry.recordImpactVisualStateConstructionNanos(
 			Math.max(0L, System.nanoTime() - constructionStarted));
 		this.nuclearFlashExposed.remove(payload.warheadId());
@@ -147,6 +152,7 @@ public final class ClientWarheadVisualManager {
 			}
 		}
 
+		ParticlePressureWave.update(this.activeImpacts.values(), gameTime, client.player);
 		this.deliverSupplementalImpactShake(client, gameTime);
 		this.deliverNuclearReturnShake(client, gameTime);
 
@@ -162,7 +168,8 @@ public final class ClientWarheadVisualManager {
 			}
 			float radiusScale = WarheadYieldScaling.radiusScale(state.payloadType(), state.visualScale());
 			double requiredDistance = Math.min(
-				TerrainShockfrontField.MAX_HORIZONTAL_RANGE,
+				Math.min(TerrainShockfrontField.MAX_HORIZONTAL_RANGE, WarheadVisualMath.airReach(
+					state.payloadType() == WarheadPayloadType.NUCLEAR, state.visualScale())),
 				WarheadVisualMath.groundShockwaveDistance(age, radiusScale) + TERRAIN_LOOKAHEAD_BLOCKS
 			);
 			long sliceDeadline = nowNanos + Math.max(1L,
@@ -183,7 +190,9 @@ public final class ClientWarheadVisualManager {
 			if (field == null) continue;
 			long sliceDeadline = nowNanos + Math.max(1L,
 				(terrainDeadline - nowNanos) / remainingWarnings);
-			field.buildToDistanceUntil(client.level, TerrainShockfrontField.MAX_HORIZONTAL_RANGE,
+			WarheadYield yield = entry.getValue().yield();
+			field.buildToDistanceUntil(client.level, Math.min(TerrainShockfrontField.MAX_HORIZONTAL_RANGE,
+				WarheadVisualMath.airReach(yield.nuclear(), yield.visualScale())),
 				TERRAIN_BUILD_SAFETY_LIMIT, sliceDeadline);
 			remainingWarnings--;
 		}
@@ -195,6 +204,8 @@ public final class ClientWarheadVisualManager {
 	public synchronized void clear() {
 		this.activeWarheads.clear();
 		this.activeImpacts.clear();
+		ParticlePressureWave.clear();
+		this.stopRumble();
 		this.preImpactShockfronts.clear();
 		this.volumetricImpacts.clear();
 		this.deliveredVisualShake.clear();
@@ -219,6 +230,8 @@ public final class ClientWarheadVisualManager {
 		if (level == null) {
 			this.activeWarheads.clear();
 			this.activeImpacts.clear();
+			ParticlePressureWave.clear();
+			this.stopRumble();
 			this.preImpactShockfronts.clear();
 			this.volumetricImpacts.clear();
 			this.deliveredVisualShake.clear();
@@ -237,6 +250,8 @@ public final class ClientWarheadVisualManager {
 		if (this.activeLevel != level) {
 			this.activeWarheads.clear();
 			this.activeImpacts.clear();
+			ParticlePressureWave.clear();
+			this.stopRumble();
 			this.preImpactShockfronts.clear();
 			this.volumetricImpacts.clear();
 			this.deliveredVisualShake.clear();
@@ -269,33 +284,99 @@ public final class ClientWarheadVisualManager {
 	}
 
 
+	private TerminalRushLoopSound rumble;
+
+	private void stopRumble() {
+		if (rumble != null) rumble.fadeOut(3);
+		rumble = null;
+		ExplosionShakeManager.INSTANCE.setApproach(0);
+	}
+
+	/** Sample just the listener's surroundings. Long-range terrain transmission
+	 * and reflection paths remain the responsibility of the acoustic engine. */
+	public static double localExposure(final Minecraft client, final Vec3 source) {
+		if (client.player == null || client.level == null) return 0;
+		Vec3 eye = client.player.getEyePosition();
+		Vec3 toward = source.subtract(eye);
+		if (toward.lengthSqr() < 1) return 1;
+		Vec3 end = eye.add(toward.scale(Math.min(1, 14.0 / toward.length())));
+		BlockHitResult hit = client.level.clip(new ClipContext(
+			eye, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, CollisionContext.empty()));
+		boolean blocked = hit.getType() != HitResult.Type.MISS && hit.getLocation().distanceToSqr(source) > 4.0;
+		boolean open = client.level.canSeeSky(BlockPos.containing(eye));
+		return open ? (blocked ? 0.38 : 1.0) : (blocked ? 0.14 : 0.55);
+	}
+
+	/** Avoid a second impulse from the main sound. Unrelated explosions
+	 * and audio-only events still have their acoustic fallback. */
+	public synchronized boolean ownsPressureImpulse(long audioSeed, Vec3 source) {
+		for (var impact : activeImpacts.values()) {
+			if ((impact.visualSeed() ^ WarheadImpactEvent.MAIN_SOUND_SALT) == audioSeed
+				&& impact.impactPosition().distanceToSqr(source) < 0.01) return true;
+		}
+		return false;
+	}
+
+	private static double terrainContact(Minecraft client) {
+		if (client.player.isInWater()) return 0;
+		if (client.player.onGround() && !client.player.getAbilities().flying) return 1;
+		Vec3 feet = client.player.position();
+		Vec3 start = feet.add(0, 0.05, 0);
+		var hit = client.level.clip(new ClipContext(start, feet.add(0, -2.65, 0),
+			ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, CollisionContext.empty()));
+		return hit.getType() == HitResult.Type.MISS ? 0
+			: WarheadVisualMath.groundContact(feet.y - hit.getLocation().y);
+	}
+
 	private void deliverSupplementalImpactShake(final Minecraft client, final long gameTime) {
 		if (client.player == null) return;
-		Vec3 listener = client.player.position();
+		Vec3 listener = client.player.getEyePosition();
+		double strongest = 0;
+		double contact = -1;
 		for (Map.Entry<UUID, ImpactVisualState> entry : this.activeImpacts.entrySet()) {
 			UUID id = entry.getKey();
-			if (this.deliveredVisualShake.contains(id)) continue;
 			ImpactVisualState state = entry.getValue();
-			boolean needsSupplement = state.payloadType() == WarheadPayloadType.NUCLEAR
-				|| state.effectProfile() == WarheadEffectProfile.TACTICAL_HE;
-			if (!needsSupplement) continue;
+			boolean nuclear = state.payloadType() == WarheadPayloadType.NUCLEAR;
+			if (!nuclear && state.effectProfile() != WarheadEffectProfile.CONVENTIONAL
+				&& state.effectProfile() != WarheadEffectProfile.TACTICAL_HE) continue;
 			double distance = listener.distanceTo(state.impactPosition());
-			double arrivalTick = distance / WarheadVisualMath.AIR_SHOCKWAVE_SPEED_BLOCKS_PER_TICK;
-			if (state.ageTicks(gameTime, 0.0) + 1.0E-4 < arrivalTick) continue;
+			double age = state.ageTicks(gameTime, 0.0);
+			double tremor = WarheadVisualMath.groundRumble(age, distance, nuclear, state.visualScale());
+			if (tremor > 0) {
+				// At most one short floor probe per tick, even during a salvo.
+				if (contact < 0) contact = terrainContact(client);
+				tremor *= contact;
+				if (nuclear) tremor = Math.min(1, tremor * 1.65);
+				if (tremor > strongest) {
+					// A trench shields air pressure much better than vibration through its floor.
+					double transmission = 0.66 + 0.34 * localExposure(client, state.impactPosition());
+					strongest = Math.max(strongest, tremor * transmission);
+				}
+			}
+			if (this.deliveredVisualShake.contains(id)
+				|| !WarheadVisualMath.pressureArrived(age, distance, nuclear, state.visualScale())) continue;
 			float radiusScale = WarheadYieldScaling.radiusScale(state.payloadType(), state.visualScale());
-			ExplosionShakeManager.INSTANCE.addVisualImpact(
-				state.visualSeed(),
-				distance,
-				radiusScale,
-				state.payloadType() == WarheadPayloadType.NUCLEAR
-			);
+			ExplosionShakeManager.INSTANCE.addVisualImpact(state.visualSeed(), distance, radiusScale,
+				nuclear, localExposure(client, state.impactPosition()));
 			this.deliveredVisualShake.add(id);
+		}
+		// One listener-relative bed regardless of salvo size. The acoustic
+		// engine still owns the actual crack, thud, hearing response and echoes.
+		if (strongest < 0.0004) {
+			stopRumble();
+		} else {
+			ExplosionShakeManager.INSTANCE.setApproach(strongest);
+			if (rumble == null || rumble.isStopped()) {
+				rumble = new TerminalRushLoopSound(ModSoundEvents.PRESSURE_RUMBLE, true, 2, listener);
+				client.getSoundManager().play(rumble);
+			}
+			rumble.update(listener, WarheadVisualMath.groundRumbleVolume(strongest));
 		}
 	}
 
 	private void deliverNuclearReturnShake(final Minecraft client, final long gameTime) {
 		if (client.player == null) return;
-		Vec3 listener = client.player.position();
+		Vec3 listener = client.player.getEyePosition();
 		for (Map.Entry<UUID, ImpactVisualState> entry : this.activeImpacts.entrySet()) {
 			UUID id = entry.getKey();
 			if (this.deliveredReturnShake.contains(id)) continue;
@@ -305,11 +386,12 @@ public final class ClientWarheadVisualManager {
 			float radiusScale = WarheadYieldScaling.radiusScale(state.payloadType(), state.visualScale());
 			double maximum = WarheadVisualMath.nuclearReturnWaveMaximumRadius(radiusScale);
 			if (distance > maximum) { this.deliveredReturnShake.add(id); continue; }
-			double arrival = WarheadVisualMath.nuclearReturnWaveStartTicks(radiusScale)
-				+ (maximum - distance) / WarheadVisualMath.AIR_SHOCKWAVE_SPEED_BLOCKS_PER_TICK;
-			if (state.ageTicks(gameTime, 0.0) + 1.0E-4 < arrival) continue;
+			double arrival = WarheadVisualMath.nuclearReturnWaveArrivalTicks(distance, radiusScale);
+            if (WarheadVisualTiming.age(state.payloadType(), state.ageTicks(gameTime, 0.0))
+                + 1.0E-4 < arrival) continue;
 			ExplosionShakeManager.INSTANCE.addVisualImpact(
-				state.visualSeed() ^ 0x52455455524E5741L, distance, radiusScale * 0.72, true);
+				state.visualSeed() ^ 0x52455455524E5741L, distance, radiusScale * 0.72, true,
+				0.085 * localExposure(client, state.impactPosition()));
 			this.deliveredReturnShake.add(id);
 		}
 	}
@@ -357,16 +439,19 @@ public final class ClientWarheadVisualManager {
 
 	private static boolean hasDirectNuclearView(final Minecraft client,
 		final Vec3 impactPosition) {
-		if (client.level == null || client.player == null
-			|| !client.level.isLoaded(BlockPos.containing(impactPosition))) return false;
+		if (client.level == null || client.player == null) return false;
 		Vec3 eye = client.player.getEyePosition();
 		Vec3 towardImpact = impactPosition.subtract(eye);
 		if (!towardImpact.isFinite() || towardImpact.lengthSqr() < 1.0E-6) return true;
 		if (client.player.getViewVector(1.0F).normalize().dot(towardImpact.normalize()) < 0.50) {
 			return false;
 		}
+		// Check the entire line of sight for loaded targets. At LOD distances
+		// only nearby cover is queryable without a long walk through empty chunks.
+		Vec3 end = client.level.isLoaded(BlockPos.containing(impactPosition))
+			? impactPosition : eye.add(towardImpact.scale(Math.min(1, 128 / towardImpact.length())));
 		BlockHitResult hit = client.level.clip(new ClipContext(
-			eye, impactPosition, ClipContext.Block.VISUAL, ClipContext.Fluid.NONE,
+			eye, end, ClipContext.Block.VISUAL, ClipContext.Fluid.NONE,
 			CollisionContext.empty()));
 		return hit.getType() == HitResult.Type.MISS
 			|| hit.getLocation().distanceToSqr(impactPosition) <= 16.0;

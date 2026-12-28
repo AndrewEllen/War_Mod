@@ -7,8 +7,6 @@ import com.andye.warmod.warhead.WarheadYieldScaling;
 import com.andye.warmod.warhead.client.ClientWarheadVisualManager;
 import com.andye.warmod.warhead.client.ImpactVisualState;
 import com.andye.warmod.warhead.client.TerrainShockfrontNode;
-import com.andye.warmod.warhead.client.TerrainShockfrontSpoke;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -30,7 +28,6 @@ import net.minecraft.world.phys.Vec3;
 public final class ShockwaveVanillaParticleEmitter {
     private static final Map<UUID, Long> LAST_PROCESSED_TICK = new HashMap<>();
     private static final Set<UUID> ACTIVE_IDS = new HashSet<>();
-    private static final List<TerrainShockfrontNode> RETURN_NODE_BUFFER = new ArrayList<>(896);
     private static boolean registered;
 
     private ShockwaveVanillaParticleEmitter() { }
@@ -46,7 +43,6 @@ public final class ShockwaveVanillaParticleEmitter {
         if (level == null) {
             LAST_PROCESSED_TICK.clear();
             ACTIVE_IDS.clear();
-            RETURN_NODE_BUFFER.clear();
             return;
         }
         long gameTime = level.getGameTime();
@@ -68,13 +64,12 @@ public final class ShockwaveVanillaParticleEmitter {
                 outwardRadius = Math.min(outwardRadius,
                     conventionalVisualRange(state.visualScale()));
             }
-            emitOutward(level, state, outwardRadius, gameTime);
-            if (state.payloadType() == WarheadPayloadType.NUCLEAR) {
-                double previousReturn = WarheadVisualMath.nuclearReturnWaveRadius(
-                    Math.max(0.0, age - 1.0), radiusScale);
-                double currentReturn = WarheadVisualMath.nuclearReturnWaveRadius(
-                    age, radiusScale);
-                emitReturn(level, state, previousReturn, currentReturn);
+            // Give newly resolved terrain a short grace period. Don't poll
+            // thousands of settled nodes throughout the cloud's lifetime.
+            double reach = WarheadVisualMath.airReach(
+                state.payloadType() == WarheadPayloadType.NUCLEAR, state.visualScale());
+            if ((age - 8) * WarheadVisualMath.AIR_SHOCKWAVE_SPEED_BLOCKS_PER_TICK <= reach) {
+                emitOutward(level, state, outwardRadius, gameTime);
             }
         }
         LAST_PROCESSED_TICK.keySet().retainAll(ACTIVE_IDS);
@@ -100,30 +95,6 @@ public final class ShockwaveVanillaParticleEmitter {
         }
     }
 
-    private static void emitReturn(final ClientLevel level,
-        final ImpactVisualState state, final double previousRadius,
-        final double currentRadius) {
-        if (!Double.isFinite(previousRadius) || !Double.isFinite(currentRadius)
-            || previousRadius <= 0.0 || currentRadius < 0.0
-            || currentRadius >= previousRadius) return;
-        double outer = previousRadius + 2.5;
-        double inner = Math.max(0.0, currentRadius - 2.5);
-        final int emitterLimit = 896;
-        RETURN_NODE_BUFFER.clear();
-        for (TerrainShockfrontSpoke spoke
-            : state.terrainShockfrontField().snapshotSpokes()) {
-            int remaining = emitterLimit - RETURN_NODE_BUFFER.size();
-            if (remaining <= 0) break;
-            spoke.appendNodesInDistanceBandDescending(
-                outer, inner, RETURN_NODE_BUFFER, remaining);
-        }
-        for (TerrainShockfrontNode node : RETURN_NODE_BUFFER) {
-            long hash = mix(state.visualSeed() ^ node.surfaceBlock().asLong()
-                ^ 0x52455455524E4558L);
-            spawnReturn(level, node.position(), hash);
-        }
-    }
-
     private static void spawnOutward(final ClientLevel level, final Vec3 position,
         final long hash) {
         double x = position.x + signed(hash, 0) * 0.42;
@@ -131,16 +102,6 @@ public final class ShockwaveVanillaParticleEmitter {
         double z = position.z + signed(hash, 2) * 0.42;
         level.addParticle(ParticleTypes.EXPLOSION_EMITTER,
             x, y, z, 0.0, 0.0, 0.0);
-    }
-
-    private static void spawnReturn(final ClientLevel level, final Vec3 position,
-        final long hash) {
-        double x = position.x + signed(hash, 0) * 0.20;
-        double y = position.y + 0.025;
-        double z = position.z + signed(hash, 2) * 0.20;
-        /* A direct ground-hugging explosion does not leave the return wave suspended in mid-air. */
-        level.addParticle(ParticleTypes.EXPLOSION,
-            x, y, z, 0.0, -0.03, 0.0);
     }
 
     private static boolean groundEffects(final WarheadEffectProfile effect) {

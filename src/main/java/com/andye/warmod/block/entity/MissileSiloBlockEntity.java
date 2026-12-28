@@ -1,6 +1,7 @@
 package com.andye.warmod.block.entity;
 
 import com.andye.warmod.WarMod;
+import com.andye.warmod.acoustics.ModSoundEvents;
 import com.andye.warmod.block.MissileSiloBlock;
 import com.andye.warmod.block.MissileSiloState;
 import com.andye.warmod.defence.DefenceAlly;
@@ -22,6 +23,8 @@ import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.Container;
 import net.minecraft.world.WorldlyContainer;
 import net.minecraft.world.entity.player.Player;
@@ -398,6 +401,14 @@ public final class MissileSiloBlockEntity extends BlockEntity implements Worldly
         this.reservedMissile = this.inventory.removeItem(0, 1);
         this.pendingLaunchRequestId = requestId;
         this.enterState(MissileSiloState.PREPARING);
+        // The first vent is local to the doors. The moving engine loop only
+        // exists later, once the carrier is released by the launch service.
+        if (this.level instanceof ServerLevel server) {
+            server.playSound(null, this.getBlockPos(), SoundEvents.PISTON_EXTEND,
+                SoundSource.BLOCKS, 1.25F, 0.58F);
+            server.playSound(null, this.getBlockPos(), ModSoundEvents.MISSILE_ENGINE_IGNITION_NEAR,
+                SoundSource.BLOCKS, 2.2F, 0.71F);
+        }
         this.animationStartGameTime = this.level == null ? 0 : this.level.getGameTime();
         this.sync();
         return this.reservedMissile;

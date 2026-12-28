@@ -621,10 +621,11 @@ public final class ClientFireVisualManager {
             // Motion samples may be repeated or delivered after a client clock
             // correction. They are observations of a future velocity, never a
             // licence to rewrite a path that has already been rendered.
-            if (now < ticks[physical(count - 1)]) return;
-            Vec3 current = windAt(now);
-            truncateAfter(now);
-            append(now, current);
+            int latest = physical(count - 1);
+            if (now < ticks[latest]) return;
+            // On consecutive ticks the previous endpoint is already stored.
+            // Only fill gaps after a clock jump or a missed sample.
+            if (now > ticks[latest]) append(now, new Vec3(x[latest], y[latest], z[latest]));
             // Sampling is also forward-only: a tick's newly observed impulse
             // becomes the next tick's velocity, never a correction to the
             // already rendered interval ending at {@code now}.
@@ -652,8 +653,20 @@ public final class ClientFireVisualManager {
             return displacement(from, to, integralZ, z);
         }
 
+        /** Reuse two segment lookups for both horizontal axes and avoid per-card vectors. */
+        public void displacementXZ(final double from, final double to, final double[] result) {
+            if (!Double.isFinite(from) || !Double.isFinite(to) || to <= from) {
+                result[0] = result[1] = 0; return;
+            }
+            int start = floorIndex(from), end = floorIndex(to);
+            result[0] = integralAt(to, integralX, x, end) - integralAt(from, integralX, x, start);
+            result[1] = integralAt(to, integralZ, z, end) - integralAt(from, integralZ, z, start);
+        }
+
         public Vec3 windAt(final double time) {
-            return new Vec3(valueAt(time, x), valueAt(time, y), valueAt(time, z));
+            int index = floorIndex(time);
+            return new Vec3(valueAt(time, x, index), valueAt(time, y, index),
+                valueAt(time, z, index));
         }
 
         private double displacement(final double from, final double to,
@@ -664,7 +677,11 @@ public final class ClientFireVisualManager {
 
         private double integralAt(final double time, final double[] integral,
             final double[] values) {
-            int index = floorIndex(time);
+            return integralAt(time, integral, values, floorIndex(time));
+        }
+
+        private double integralAt(final double time, final double[] integral,
+            final double[] values, final int index) {
             int physical = physical(index);
             long tick = ticks[physical];
             if (index == count - 1 || time <= tick) {
@@ -678,8 +695,7 @@ public final class ClientFireVisualManager {
             return integral[physical] + (startValue + value) * elapsed * 0.5;
         }
 
-        private double valueAt(final double time, final double[] values) {
-            int index = floorIndex(time);
+        private double valueAt(final double time, final double[] values, final int index) {
             int physical = physical(index);
             if (index == count - 1 || time <= ticks[physical]) return values[physical];
             int next = physical(index + 1);
@@ -691,6 +707,15 @@ public final class ClientFireVisualManager {
         private int floorIndex(final double time) {
             if (count == 0) throw new IllegalStateException("Empty wind history");
             if (time <= ticks[first]) return 0;
+            // Every card queries the common current-time endpoint twice. Most
+            // endpoints are at/after the newest sample; do not binary-search it.
+            if (time >= ticks[physical(count - 1)]) return count - 1;
+            // Motion samples normally have consecutive ticks. Index from the
+            // newest sample, then verify; sparse packet histories still use the
+            // exact binary-search fallback below.
+            int candidate = Math.max(0, count - 1 - (int)Math.ceil(ticks[physical(count - 1)] - time));
+            if (ticks[physical(candidate)] <= time
+                && (candidate == count - 1 || ticks[physical(candidate + 1)] > time)) return candidate;
             int low = 0, high = count - 1;
             while (low < high) {
                 int middle = (low + high + 1) >>> 1;
@@ -746,7 +771,11 @@ public final class ClientFireVisualManager {
             }
         }
 
-        private int physical(final int logical) { return (first + logical) % capacity; }
+        private int physical(final int logical) {
+            // All lookups are at most one wrap beyond the current head.
+            int index = first + logical;
+            return index >= capacity ? index - capacity : index;
+        }
 
         private static Vec3 safeWind(final Vec3 wind) {
             return wind == null || !wind.isFinite() ? Vec3.ZERO : wind;
@@ -788,8 +817,13 @@ public final class ClientFireVisualManager {
             final int transitionTicks) {
             WindHistory baseWind = WindHistory.base(now, cell.wind());
             WindHistory motionWind = WindHistory.initial(now, cell.wind());
-            return new CellVisual(cell, baseWind, motionWind, null, now, 0.0F, 1.0F, now,
-                transitionTicks);
+            // Direct heat arrives with an already hot, broad surface.
+            // Keep ordinary kindling and representation changes gradual.
+            boolean hotStart = transitionTicks == NEW_CELL_FADE_TICKS
+                && cell.maximumHeat() >= 0.66F && cell.coveredArea() >= 0.50F
+                && now - cell.ignitionGameTime() <= 16;
+            return new CellVisual(cell, baseWind, motionWind, null, now, hotStart ? 1.0F : 0.0F,
+                1.0F, now, transitionTicks);
         }
 
         private CellVisual accept(final FireVisualCell incoming, final long now) {

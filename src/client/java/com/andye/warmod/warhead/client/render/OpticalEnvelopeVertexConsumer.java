@@ -3,13 +3,15 @@ package com.andye.warmod.warhead.client.render;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.minecraft.util.Mth;
 
-/** Multiplies only vertex alpha so CPU and GPU representations can crossfade. */
+/** Per-batch alpha fades and optional physical depth for the companion shader. */
 public final class OpticalEnvelopeVertexConsumer implements VertexConsumer {
     private final VertexConsumer delegate;
     private final float alphaScale;
+    private final float depthBand;
 
     private OpticalEnvelopeVertexConsumer(final VertexConsumer delegate,
-        final float alphaScale) {
+        final float alphaScale, final float depthBand) {
+        this.depthBand = depthBand;
         this.delegate = delegate;
         this.alphaScale = Mth.clamp(alphaScale, 0.0F, 1.0F);
     }
@@ -18,7 +20,16 @@ public final class OpticalEnvelopeVertexConsumer implements VertexConsumer {
         final float alphaScale) {
         if (delegate == null) throw new NullPointerException("delegate");
         return alphaScale >= 0.999F ? delegate
-            : new OpticalEnvelopeVertexConsumer(delegate, alphaScale);
+            : new OpticalEnvelopeVertexConsumer(delegate, alphaScale, 0);
+    }
+
+    /** Store distance scaling separately from the local UVs. A compressed
+     * billboard can be in front of Minecraft's far plane but behind Voxy
+     * terrain. The companion shader needs its original depth to decide. */
+    public static VertexConsumer worldDepth(VertexConsumer delegate, double compression) {
+        if (!WarheadRenderPipelines.hasBlastMaterials() || compression >= 0.999) return delegate;
+        float band = 2 * Math.round(-64 * Math.log(Math.max(1.0E-6, compression)) / Math.log(2));
+        return new OpticalEnvelopeVertexConsumer(delegate, 1.0F, band);
     }
 
     @Override
@@ -44,7 +55,7 @@ public final class OpticalEnvelopeVertexConsumer implements VertexConsumer {
 
     @Override
     public VertexConsumer setUv(final float u, final float v) {
-        delegate.setUv(u, v);
+        delegate.setUv(u, v + depthBand);
         return this;
     }
 

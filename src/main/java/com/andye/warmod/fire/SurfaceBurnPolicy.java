@@ -11,6 +11,12 @@ final class SurfaceBurnPolicy {
 
     private SurfaceBurnPolicy() { }
 
+    // Hot exposed rock burns for 38–68 seconds of game time. Separate
+    // deadlines keep an entire fissure from switching off on the same tick.
+    static int hotRockLifetime(long seed) {
+        return 760 + Math.floorMod(seed, 601);
+    }
+
     static int initialLifetimeTicks(final int burnTicks) {
         return Mth.clamp(burnTicks, 120, 900);
     }

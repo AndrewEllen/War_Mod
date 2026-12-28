@@ -8,6 +8,16 @@ import org.junit.jupiter.api.Test;
 
 final class SurfaceBurnPolicyTest {
     @Test
+    void fissuresHaveStaggeredButFiniteDeadlines() {
+        for (int i = -1024; i <= 1024; ++i) {
+            int lifetime = SurfaceBurnPolicy.hotRockLifetime(i);
+            assertTrue(lifetime >= 760 && lifetime <= 1360);
+            assertTrue(lifetime != SurfaceBurnPolicy.hotRockLifetime(i + 1));
+            assertTrue(SurfaceBurnPolicy.tailExpired(lifetime, 1440));
+        }
+    }
+
+    @Test
     void grassSurfaceHasARealDeadlineEvenUnderRepeatedExternalHeat() {
         assertFalse(FireFuelProfile.LOW.consumable());
         int lifetime = SurfaceBurnPolicy.initialLifetimeTicks(

@@ -52,12 +52,19 @@ public final class AcousticEngine {
 		final UUID eventId,
 		final long randomSeed
 	) {
+		return playSoundAtTime(level, sourcePosition, definitionId, soundSource, volume, pitch,
+			emissionGameTime, eventId, randomSeed, Double.POSITIVE_INFINITY);
+	}
+
+	public static UUID playSoundAtTime(final ServerLevel level, final Vec3 sourcePosition,
+		final Identifier definitionId, final SoundSource soundSource, final float volume, final float pitch,
+		final long emissionGameTime, final UUID eventId, final long randomSeed, final double range) {
 		AcousticSoundDefinition definition = validate(level, sourcePosition,
 			definitionId, soundSource, volume, pitch);
 		ClientboundAcousticEventPayload payload = payload(sourcePosition, definitionId,
 			soundSource, volume, pitch, emissionGameTime, eventId, randomSeed);
-		double maxDistanceSquared = definition.maximumDistanceBlocks()
-			* definition.maximumDistanceBlocks();
+		double reach = Math.min(range, definition.maximumDistanceBlocks());
+		double maxDistanceSquared = reach * reach;
 		for (ServerPlayer player : PlayerLookup.level(level)) {
 			if (player.distanceToSqr(sourcePosition) <= maxDistanceSquared)
 				AcousticNetworking.send(player, payload);

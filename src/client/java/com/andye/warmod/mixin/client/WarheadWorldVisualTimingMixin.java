@@ -7,7 +7,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
-/** Applies the faster nuclear clock only to render extraction, not gameplay timing. */
+/** Applies the shared nuclear animation and terrain-front clock during extraction. */
 @Mixin(WarheadWorldRenderer.class)
 public abstract class WarheadWorldVisualTimingMixin {
     @Redirect(

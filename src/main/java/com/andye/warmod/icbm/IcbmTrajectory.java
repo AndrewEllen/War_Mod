@@ -182,6 +182,13 @@ public final class IcbmTrajectory {
             .scale(1.0 / ticks);
     }
 
+    public static double apexY(IcbmFlightPlan plan) {
+        double gravity = ballisticGravity(plan.burnoutPosition(), plan.separationPosition(), plan.coastTicks());
+        double v = coastInitialVelocity(plan).y;
+        double t = Math.clamp(v / gravity, 0, plan.coastTicks());
+        return plan.burnoutPosition().y + (v - 0.5 * gravity * t) * t;
+    }
+
     private static double ballisticGravity(final Vec3 burnout, final Vec3 separation,
         final int ticks) {
         return 8.0 * ballisticArcHeight(burnout, separation) / (ticks * (double) ticks);
@@ -207,26 +214,15 @@ public final class IcbmTrajectory {
     }
 
     public static int requiredCoastTicks(final Vec3 burnout, final Vec3 separation) {
-        Vec3 horizontal = new Vec3(separation.x - burnout.x, 0.0,
-            separation.z - burnout.z);
-        int preferred = Math.max(IcbmConstants.MINIMUM_COAST_TICKS,
-            (int) Math.ceil(horizontal.length()
-                / IcbmConstants.PREFERRED_CARRIER_SPEED_BLOCKS_PER_TICK));
-        int best = -1;
-        double bestSpeed = Double.POSITIVE_INFINITY;
-        for (int ticks = IcbmConstants.MINIMUM_COAST_TICKS;
-            ticks <= IcbmConstants.MAXIMUM_COAST_TICKS; ticks++) {
-            double peak = peakBallisticSpeed(burnout, separation, ticks);
-            if (!Double.isFinite(peak)) return -1;
-            if (peak <= IcbmConstants.MAXIMUM_CARRIER_SPEED_BLOCKS_PER_TICK + .001) {
-                if (ticks >= preferred) return ticks;
-                if (peak < bestSpeed) {
-                    best = ticks;
-                    bestSpeed = peak;
-                }
-            }
-        }
-        return best;
+        // Height is independent of duration. The peak speed is the larger
+        // endpoint derivative divided by the number of coast ticks.
+        double peak = peakBallisticSpeed(burnout, separation, 1);
+        if (!Double.isFinite(peak)) return -1;
+        int required = (int) Math.ceil(peak / IcbmConstants.MAXIMUM_CARRIER_SPEED_BLOCKS_PER_TICK);
+        if (required > IcbmConstants.MAXIMUM_COAST_TICKS) return -1;
+        int preferred = (int) Math.ceil(peak / IcbmConstants.PREFERRED_CARRIER_SPEED_BLOCKS_PER_TICK);
+        return Math.max(required, Math.clamp(preferred, IcbmConstants.PREFERRED_MINIMUM_COAST_TICKS,
+            IcbmConstants.MAXIMUM_COAST_TICKS));
     }
 
     public static double estimatedPeakCoastSpeed(final IcbmFlightPlan plan) {

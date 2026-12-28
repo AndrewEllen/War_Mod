@@ -192,10 +192,7 @@ public final class IcbmLaunchService {
 		Vec3 separation = new Vec3(target.x - horizontal.x * separationOffset, separationY,
 			target.z - horizontal.z * separationOffset);
 		if (!validRouteCoordinate(level, burnout) || !validRouteCoordinate(level, separation)) return Optional.empty();
-		double preferredApex = Math.min(ceiling, Math.max(cloudHeight + 400.0,
-			Math.max(target.y + 560.0, launch.y + 520.0)));
-		int coastTicks = chooseCoastTicks(burnout, separation, preferredApex, ceiling,
-			Mth.clamp(horizontalDistance / IcbmConstants.MAXIMUM_COAST_TICKS * 0.70, 0.25, 2.8));
+		int coastTicks = IcbmTrajectory.requiredCoastTicks(burnout, separation);
 		if (coastTicks < 0) return Optional.empty();
 		try {
 			return Optional.of(new IcbmFlightPlan(id, ownerPlayerId, affiliation, launch, burnout, separation, target,
@@ -229,7 +226,7 @@ public final class IcbmLaunchService {
 		if (!Double.isFinite(burnoutY) || !Double.isFinite(separationY)
 			|| burnoutY < launch.y + IcbmConstants.MINIMUM_BURNOUT_HEIGHT_ABOVE_LAUNCH
 			|| separationY < target.y + IcbmConstants.MINIMUM_SEPARATION_HEIGHT_ABOVE_TARGET) return Optional.empty();
-		// Boost geometry is target-independent: lateral steering starts only after burnout.
+		// The plan aligns the end of the powered bend with the coast tangent.
 		Vec3 burnout = new Vec3(launch.x, burnoutY, launch.z);
 		double verticalTravel = Math.max(0.0, separationY - target.y);
 		double maximumTerminalTravel = IcbmConstants.MAXIMUM_TERMINAL_TICKS
@@ -241,12 +238,7 @@ public final class IcbmLaunchService {
 			separationY, target.z - horizontal.z * separationOffset);
 		if (!validRouteCoordinate(level, burnout) || !validRouteCoordinate(level, separation)) return Optional.empty();
 
-		double preferredApexY = Math.min(absoluteFlightCeiling, Math.max(cloudHeight + 400.0,
-			Math.max(target.y + 560.0, launch.y + 520.0)));
-		double minimumHorizontalSpeed = groundLevelTestingOrigin ? 0.25 : Mth.clamp(
-			horizontalDistance / IcbmConstants.MAXIMUM_COAST_TICKS * 0.70, 0.25, 2.8);
-		int coastTicks = chooseCoastTicks(burnout, separation, preferredApexY, absoluteFlightCeiling,
-			minimumHorizontalSpeed);
+		int coastTicks = IcbmTrajectory.requiredCoastTicks(burnout, separation);
 		if (coastTicks < 0) return Optional.empty();
 		try {
 			return Optional.of(new IcbmFlightPlan(id, ownerPlayerId, launch, burnout, separation, target,
@@ -279,18 +271,6 @@ public final class IcbmLaunchService {
 		return look.lengthSqr() < 1.0E-8 ? new Vec3(0.0, 0.0, 1.0) : look.normalize();
 	}
 
-	private static int chooseCoastTicks(final Vec3 burnout, final Vec3 separation, final double preferredApexY, final double ceiling, final double horizontalDistance) { return IcbmTrajectory.requiredCoastTicks(burnout, separation); }
-
-	private static Vec3 coastInitialVelocity(final Vec3 burnout, final Vec3 separation, final int ticks) {
-		Vec3 gravity = new Vec3(0.0, -IcbmConstants.COAST_GRAVITY_BLOCKS_PER_TICK_SQUARED, 0.0);
-		return separation.subtract(burnout).subtract(gravity.scale(0.5 * ticks * ticks)).scale(1.0 / ticks);
-	}
-
-	private static double calculateApexY(final Vec3 burnout, final Vec3 velocity, final int coastTicks) {
-		double age = Mth.clamp(velocity.y / IcbmConstants.COAST_GRAVITY_BLOCKS_PER_TICK_SQUARED, 0.0, (double)coastTicks);
-		return burnout.y + velocity.y * age - 0.5 * IcbmConstants.COAST_GRAVITY_BLOCKS_PER_TICK_SQUARED * age * age;
-	}
-
 	private static double cloudHeight(final ServerLevel level, final Vec3 position) {
 		try { return level.environmentAttributes().getValue(EnvironmentAttributes.CLOUD_HEIGHT, position).doubleValue(); }
 		catch (RuntimeException ignored) { return level.dimensionType().minY() + 192.0; }
@@ -317,10 +297,7 @@ public final class IcbmLaunchService {
 		Vec3 separation = new Vec3(resolvedTarget.x - horizontal.x * separationOffset, separationY,
 			resolvedTarget.z - horizontal.z * separationOffset);
 		if (!validRouteCoordinate(level, separation)) return Optional.empty();
-		double preferredApex = Math.min(ceiling, Math.max(cloudHeight(level, original.burnoutPosition()) + 400.0,
-			Math.max(resolvedTarget.y + 560.0, original.launchPosition().y + 520.0)));
-		int coastTicks = chooseCoastTicks(original.burnoutPosition(), separation, preferredApex, ceiling,
-			Mth.clamp(distance / IcbmConstants.MAXIMUM_COAST_TICKS * 0.70, 0.25, 2.8));
+		int coastTicks = IcbmTrajectory.requiredCoastTicks(original.burnoutPosition(), separation);
 		if (coastTicks < 0) return Optional.empty();
 		try { return Optional.of(new IcbmFlightPlan(original.missileId(), original.ownerPlayerId(), original.affiliation(),
 			original.launchPosition(), original.burnoutPosition(), separation, resolvedTarget,
@@ -356,7 +333,7 @@ public final class IcbmLaunchService {
 		IcbmVisualNetworking.sendLaunch(level,
 			ClientboundIcbmLaunchPayload.fromPlan(plan, yield, deliveryMode),
 			plan.ownerPlayerId());
-		double apex = calculateApexY(plan.burnoutPosition(), IcbmTrajectory.coastInitialVelocity(plan), plan.coastTicks());
+		double apex = IcbmTrajectory.apexY(plan);
 		if (SharedConstants.IS_RUNNING_IN_IDE) WarMod.LOGGER.info(
 			"ICBM {} virtual launch accepted: launch={}, apex={}, separation={}", plan.missileId(),
 			plan.launchPosition(), apex, plan.separationPosition());
@@ -376,9 +353,7 @@ public final class IcbmLaunchService {
 		return Optional.of(new LaunchResult(plan, terminalTicks(plan)));
 	}
 	private static int terminalTicks(final IcbmFlightPlan plan) {
-		return Mth.clamp((int)Math.ceil(plan.separationPosition().distanceTo(plan.intendedTarget())
-			/ WarheadConstants.TRAJECTORY_SPEED_BLOCKS_PER_TICK), IcbmConstants.MINIMUM_TERMINAL_TICKS,
-			IcbmConstants.MAXIMUM_TERMINAL_TICKS);
+		return plan.terminalTicks();
 	}
 
 	private static long mix(long value) {

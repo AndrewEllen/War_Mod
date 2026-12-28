@@ -34,9 +34,13 @@ public final class AntiAirVisualState {
         phase = AntiAirFlightPhase.INTERCEPT;
     }
 
+    private boolean coasting() {
+        return phase == AntiAirFlightPhase.FALLBACK || phase == AntiAirFlightPhase.SELF_DESTRUCT;
+    }
+
     public void phase(ClientboundAntiAirPhasePayload payload) {
         phase = payload.phase();
-        if (phase == AntiAirFlightPhase.FALLBACK && payload.transitionPosition() != null && payload.transitionVelocity() != null) {
+        if (coasting() && payload.transitionPosition() != null && payload.transitionVelocity() != null) {
             fallbackStartGameTime = payload.gameTime();
             fallbackStartPosition = payload.transitionPosition();
             fallbackStartVelocity = payload.transitionVelocity();
@@ -45,7 +49,7 @@ public final class AntiAirVisualState {
 
     public Vec3 position(long time, double partial) {
         double now = time + partial;
-        if (phase == AntiAirFlightPhase.FALLBACK && fallbackStartPosition != null && fallbackStartVelocity != null)
+        if (coasting() && fallbackStartPosition != null && fallbackStartVelocity != null)
             return AntiAirFallbackTrajectory.positionAt(fallbackStartPosition, fallbackStartVelocity, now - fallbackStartGameTime);
         if (route != null && now >= routeLockTime) return route.position(now - routeLockTime);
         return AntiAirTrajectory.boostPosition(launch.launchPosition(), launch.burnoutPosition(),
@@ -53,7 +57,7 @@ public final class AntiAirVisualState {
     }
 
     public Vec3 velocity(long time, double partial) {
-        if (phase == AntiAirFlightPhase.FALLBACK && fallbackStartVelocity != null)
+        if (coasting() && fallbackStartVelocity != null)
             return AntiAirFallbackTrajectory.velocityAt(fallbackStartVelocity, time + partial - fallbackStartGameTime);
         return position(time, partial + .1).subtract(position(time, partial - .1)).scale(5.0);
     }
@@ -62,5 +66,13 @@ public final class AntiAirVisualState {
         return fallbackStartPosition == null ? 0.0 : Math.max(0.0, time + partial - fallbackStartGameTime);
     }
     public boolean fallback() { return phase == AntiAirFlightPhase.FALLBACK && fallbackStartPosition != null; }
+    public boolean powered() {
+        return thrust() || phase == AntiAirFlightPhase.INTERCEPT;
+    }
+
+    public double age(long time, double partial) {
+        return time - launch.launchGameTime() + partial;
+    }
+
     public boolean thrust() { return phase == AntiAirFlightPhase.IGNITION || phase == AntiAirFlightPhase.BOOST; }
 }

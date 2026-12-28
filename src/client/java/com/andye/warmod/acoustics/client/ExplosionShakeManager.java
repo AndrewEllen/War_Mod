@@ -9,6 +9,11 @@ public final class ExplosionShakeManager {
 	private static final int MAX_IMPULSES = 96;
 	private final List<ExplosionShakeImpulse> impulses = new ArrayList<>();
 	private long currentTick;
+	private double approach;
+
+	public synchronized void setApproach(final double strength) {
+		this.approach = clamp(strength, 0, 1);
+	}
 
 	private ExplosionShakeManager() {
 	}
@@ -33,22 +38,26 @@ public final class ExplosionShakeManager {
 	}
 
 	/**
-	 * Supplemental yield-aware impulse delivered when the physical pressure
-	 * front reaches the listener. This covers tactical HE and nuclear yields
-	 * whose acoustic profile may not use the legacy large-explosion identifier.
+	 * Yield-aware pressure hit for ground and airborne listeners.
+	 * Its strength is independent of sound volume and ground contact.
 	 */
 	public synchronized void addVisualImpact(final long visualSeed, final double listenerDistance,
 		final double radiusScale, final boolean nuclear) {
+		addVisualImpact(visualSeed, listenerDistance, radiusScale, nuclear, 1.0);
+	}
+
+	public synchronized void addVisualImpact(final long visualSeed, final double listenerDistance,
+		final double radiusScale, final boolean nuclear, final double exposure) {
 		double safeScale = clamp(radiusScale, 0.22, 1.75);
-		double reach = (nuclear ? 280.0 : 105.0) * Math.pow(safeScale, 0.82);
+		double reach = (nuclear ? 330.0 : 105.0) * Math.pow(safeScale, 0.82);
 		double distanceFactor = 1.0 / (1.0 + Math.pow(listenerDistance / Math.max(24.0, reach), 1.42));
 		double base = nuclear ? 2.35 : 0.72;
 		double closeBoost = 1.0 + (nuclear ? 1.85 : 0.95)
 			* (1.0 - clamp(listenerDistance / Math.max(40.0, reach * 1.35), 0.0, 1.0));
 		double intensity = clamp(base * Math.pow(safeScale, 0.72) * distanceFactor * closeBoost,
-			0.0, nuclear ? 4.8 : 1.8);
+			0.0, nuclear ? 4.8 : 1.8) * clamp(exposure, 0, 1);
 		if (intensity <= 0.004) return;
-		int duration = Math.max(6, (int) Math.round(duration(listenerDistance)
+		int duration = Math.max(nuclear ? 29 : 12, (int) Math.round(duration(listenerDistance)
 			* (nuclear ? 1.28 : 0.82) * Math.pow(safeScale, 0.28)));
 		addImpulse(visualSeed ^ 0x56495355414C5348L, listenerDistance, safeScale,
 			intensity, duration);
@@ -83,12 +92,16 @@ public final class ExplosionShakeManager {
 	}
 
 	public synchronized ExplosionShakeSample sample(final double partialTick) {
+		if (approach == 0 && impulses.isEmpty()) return ExplosionShakeSample.ZERO;
 		double tick = this.currentTick + clamp(partialTick, 0.0, 1.0);
-		double pitch = 0.0;
-		double yaw = 0.0;
-		double roll = 0.0;
-		double lateral = 0.0;
-		double vertical = 0.0;
+		// The low-frequency displacement starts through the ground. Keep
+		// small, distant tremors visible between successive rendered frames.
+		double tremor = Math.pow(approach, 0.76);
+		double pitch = tremor * (0.83 * Math.sin(tick * 1.08) + 0.25 * Math.sin(tick * 2.46));
+		double yaw = tremor * 0.48 * Math.sin(tick * 1.32);
+		double roll = tremor * 0.32 * Math.cos(tick * 1.86);
+		double lateral = 0.035 * yaw;
+		double vertical = 0.075 * tremor * Math.sin(tick * 1.13 + 0.4);
 		double forward = 0.0;
 		for (ExplosionShakeImpulse impulse : this.impulses) {
 			ExplosionShakeSample sample = impulse.sample(tick);
@@ -111,6 +124,7 @@ public final class ExplosionShakeManager {
 
 	public synchronized void clear() {
 		this.impulses.clear();
+		this.approach = 0;
 		this.currentTick = 0L;
 	}
 

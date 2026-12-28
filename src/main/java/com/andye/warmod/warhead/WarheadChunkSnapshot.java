@@ -322,6 +322,10 @@ final class WarheadChunkSnapshot {
         }
     }
 
+    int paleTrim(int stateId) {
+        return metadata == null ? NuclearStructurePolicy.NO_CHANGE : metadata.paleTrim(stateId);
+    }
+
     boolean hasPackedBacking() { return metadata != null; }
 
     int verticalStateIdAtWorld(final int worldX, final int y, final int worldZ) {
@@ -501,6 +505,12 @@ final class WarheadChunkSnapshot {
                         int stateId = verticalStateIdAt(localX, y, localZ);
                         int stateFlags = metadata.flags(stateId);
                         if (!WarheadSnapshotFlags.relevantVertical(stateFlags)) continue;
+                        // Skip buried clay in mesas before appending any positions.
+                        // At a chunk edge leave the neighbouring column to the live ray.
+                        if ((stateFlags & WarheadSnapshotFlags.TERRACOTTA) != 0 && y < terrainY
+                            && localX > 0 && localX < 15 && localZ > 0 && localZ < 15
+                            && solidClay(localX - 1, y, localZ) && solidClay(localX + 1, y, localZ)
+                            && solidClay(localX, y, localZ - 1) && solidClay(localX, y, localZ + 1)) continue;
                         naturalTree |= (stateFlags & WarheadSnapshotFlags.LEAVES) != 0;
                         positions.add(BlockPos.asLong(baseX + localX, y, baseZ + localZ));
                         stateIds.add(stateId);
@@ -523,6 +533,10 @@ final class WarheadChunkSnapshot {
         }
     }
 
+    private boolean solidClay(int x, int y, int z) {
+        return (metadata.flags(verticalStateIdAt(x, y, z)) & WarheadSnapshotFlags.TERRACOTTA) != 0;
+    }
+
     private int terrainSupportY(final int localX, final int localZ, int y,
         final int feature) {
         for (int descent = 0; descent <= SURFACE_SUPPORT_DESCENT && y >= minimumBuildY;
@@ -531,7 +545,8 @@ final class WarheadChunkSnapshot {
                 feature));
             if ((flags & (WarheadSnapshotFlags.AIR | WarheadSnapshotFlags.FLUID
                 | WarheadSnapshotFlags.LEAVES | WarheadSnapshotFlags.LOG
-                | WarheadSnapshotFlags.PLANK | WarheadSnapshotFlags.GLASS
+                | WarheadSnapshotFlags.PLANK | WarheadSnapshotFlags.WOOD_DETAIL
+                | WarheadSnapshotFlags.GLASS
                 | WarheadSnapshotFlags.COBBLE | WarheadSnapshotFlags.FRAGILE)) == 0) return y;
         }
         return minimumBuildY - 1;

@@ -139,6 +139,31 @@ public final class IcbmChunkTicketRegistry {
         return true;
     }
 
+    /** Reserve the current and defended chunks before filling in lookahead.
+     * A fast dive may enter the target lead time while still many chunks away. */
+    public static Set<ChunkPos> terminalWindow(Vec3 current, Vec3 lookahead, Vec3 target,
+        boolean includeTarget) {
+        Set<ChunkPos> desired = new HashSet<>();
+        addWindow(desired, chunk(current), IcbmConstants.TERMINAL_STREAM_RADIUS);
+        if (includeTarget) addWindow(desired, chunk(target), IcbmConstants.TERMINAL_TARGET_SIMULATION_CHUNK_RADIUS);
+        double length = Math.max(Math.abs(lookahead.x - current.x), Math.abs(lookahead.z - current.z));
+        int steps = (int) Math.ceil(length / IcbmConstants.TERMINAL_STREAM_SAMPLE_SPACING_BLOCKS);
+        ChunkPos previous = chunk(current);
+        for (int i = 1; i <= steps; ++i) {
+            ChunkPos next = chunk(current.lerp(lookahead, i / (double) steps));
+            if (next.equals(previous)) continue;
+            previous = next;
+            int radius = IcbmConstants.TERMINAL_STREAM_RADIUS;
+            for (int x = -radius; x <= radius; ++x) {
+                for (int z = -radius; z <= radius; ++z) {
+                    if (desired.size() == IcbmConstants.MAX_TERMINAL_STREAM_CHUNKS) return desired;
+                    desired.add(new ChunkPos(next.x() + x, next.z() + z));
+                }
+            }
+        }
+        return desired;
+    }
+
     public static void addSegmentWindow(
         final Set<ChunkPos> output,
         final Vec3 from,

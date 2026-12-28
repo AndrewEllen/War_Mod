@@ -1,6 +1,5 @@
 package com.andye.warmod.antiair;
 
-import com.andye.warmod.icbm.IcbmConstants;
 import com.andye.warmod.defence.DefenceOwnershipSnapshot;
 import com.andye.warmod.icbm.IcbmFlightPlan;
 import com.andye.warmod.icbm.IcbmTrajectory;
@@ -8,7 +7,6 @@ import com.andye.warmod.radar.RadarTerminalPlanSnapshot;
 import com.andye.warmod.radar.RadarTrackKind;
 import com.andye.warmod.radar.RadarTrackPhase;
 import com.andye.warmod.radar.RadarTrackingService;
-import com.andye.warmod.warhead.WarheadConstants;
 import com.andye.warmod.warhead.WarheadPayloadType;
 import com.andye.warmod.warhead.WarheadTrajectory;
 import java.util.ArrayList;
@@ -421,7 +419,8 @@ public final class AntiAirTargetSelector {
             gameTime - terminalLaunch,
             ticks,
             terminal == null ? 0 : terminal.clusterIndex(),
-            terminal == null ? 1 : terminal.clusterCount()
+            terminal == null ? 1 : terminal.clusterCount(),
+            terminal == null ? lock.carrierPlan().terminalVelocity() : terminal.inheritedVelocity()
         );
     }
 
@@ -475,7 +474,8 @@ public final class AntiAirTargetSelector {
             gameTime - terminalLaunch,
             ticks,
             terminal == null ? 0 : terminal.clusterIndex(),
-            terminal == null ? 1 : terminal.clusterCount()
+            terminal == null ? 1 : terminal.clusterCount(),
+            terminal == null ? lock.carrierPlan().terminalVelocity() : terminal.inheritedVelocity()
         );
     }
 
@@ -498,26 +498,8 @@ public final class AntiAirTargetSelector {
             : lock.terminalPlan().launchGameTime();
     }
 
-    private static int expectedTerminalFlightTicks(
-        final IcbmFlightPlan carrier
-    ) {
-        int requested =
-            (int)Math.ceil(
-                carrier.separationPosition()
-                    .distanceTo(
-                        carrier.intendedTarget()
-                    )
-                    / WarheadConstants
-                        .TRAJECTORY_SPEED_BLOCKS_PER_TICK
-            );
-
-        return Math.max(
-            IcbmConstants.MINIMUM_TERMINAL_TICKS,
-            Math.min(
-                IcbmConstants.MAXIMUM_TERMINAL_TICKS,
-                requested
-            )
-        );
+    private static int expectedTerminalFlightTicks(final IcbmFlightPlan carrier) {
+        return carrier.terminalTicks();
     }
 
     public static double horizontal(
