@@ -11,6 +11,20 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 final class ConventionalCloudGeometryTest {
+    @Test void smokeStartsAtTheChargeAndLosesSpeedAsItRollsOut() {
+        for (float scale : new float[]{0.34F, 0.64F, 1F, 1.38F}) {
+            float previous = ConventionalBlastVisualV5.skirtRadius(0, scale);
+            assertEquals(0, previous);
+            float velocity = Float.POSITIVE_INFINITY;
+            for (int t = 1; t < 80; t++) {
+                float radius = ConventionalBlastVisualV5.skirtRadius(t, scale);
+                assertTrue(radius >= previous && radius - previous <= velocity + 0.00001F);
+                velocity = radius - previous;
+                previous = radius;
+            }
+        }
+    }
+
     @AfterEach
     void clear() { ConventionalBlastVisualV5.clear(); }
 

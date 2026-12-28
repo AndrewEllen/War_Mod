@@ -8,14 +8,16 @@ public record PreparedChunkPlan(ChunkPos chunk, long sourceRevision,
     int activationTick, List<PreparedSectionPlan> blockSections,
     List<PreparedBiomeSectionPlan> biomeSections,
     List<PreparedFireMutation> fireMutations, int[] changedColumns,
-    long estimatedCost, List<BlockPos> flashSurfaces, List<ScorchSite> scorchSites) {
+    long estimatedCost, List<BlockPos> flashSurfaces, List<ScorchSite> scorchSites,
+    List<TreeSite> trees) {
+    public record TreeSite(BlockPos root, int expected) { }
     public record ScorchSite(BlockPos position, int expected, boolean blackened) { }
 
     public PreparedChunkPlan(ChunkPos chunk, long sourceRevision, int activationTick,
         List<PreparedSectionPlan> blockSections, List<PreparedBiomeSectionPlan> biomeSections,
         List<PreparedFireMutation> fireMutations, int[] changedColumns, long estimatedCost) {
         this(chunk, sourceRevision, activationTick, blockSections, biomeSections,
-            fireMutations, changedColumns, estimatedCost, List.of(), List.of());
+            fireMutations, changedColumns, estimatedCost, List.of(), List.of(), List.of());
     }
 
     public PreparedChunkPlan {
@@ -30,6 +32,7 @@ public record PreparedChunkPlan(ChunkPos chunk, long sourceRevision,
         fireMutations = List.copyOf(fireMutations);
         flashSurfaces = List.copyOf(flashSurfaces);
         scorchSites = List.copyOf(scorchSites);
+        trees = List.copyOf(trees);
         changedColumns = changedColumns.clone();
     }
 

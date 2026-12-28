@@ -12,7 +12,6 @@ import net.minecraft.util.RandomSource;
 /** Listener-relative ringing and reversible category ducking after a pressure wave arrives. */
 public final class ShockwaveHearingManager {
 	public static final ShockwaveHearingManager INSTANCE = new ShockwaveHearingManager();
-	private static final int ATTACK_TICKS = 2;
 	private static final int MAX_RINGING_TICKS = 590;
 	private static final double PRESSURE_REFERENCE_DISTANCE = 64.0;
 	private static final double MINIMUM_PRESSURE_EXPOSURE = 0.18;
@@ -70,6 +69,7 @@ public final class ShockwaveHearingManager {
 		this.startTick = now;
 		this.endTick = now + profile.durationTicks();
 		this.activeSound = new RingingSound(profile.soundEvent(), this.intensity);
+		this.activeSound.setEnvelope(0);
 		minecraft.getSoundManager().play(activeSound);
 	}
 
@@ -87,15 +87,28 @@ public final class ShockwaveHearingManager {
 		}
 		double age = Math.max(0.0, gameTick - startTick);
 		double duration = Math.max(1.0, endTick - startTick);
-		double attack = smooth(Math.min(1.0, age / ATTACK_TICKS));
-		double recoveryStart = duration * 0.42;
-		double recovery = age <= recoveryStart ? 0.0
-			: smooth(Math.min(1.0, (age - recoveryStart) / (duration - recoveryStart)));
-		activeSound.setEnvelope(1.0 - recovery);
-		double ducking = 0.40 + intensity * 0.52;
-		float gain = (float) Math.max(0.08,
-			1.0 - ducking * attack * (1.0 - recovery));
-		applyCategoryGain(minecraft, gain);
+		Envelope envelope = envelope(age, duration, intensity);
+		activeSound.setEnvelope(envelope.ring());
+		applyCategoryGain(minecraft, (float)envelope.world());
+	}
+
+	record Envelope(double world, double ring) {}
+
+	// Give the leading crack one tick. A strong exposure briefly cuts the
+	// world completely, then the tone emerges before hearing recovers.
+	static Envelope envelope(double age, double duration, double strength) {
+		double quiet = 4 + 13 * strength;
+		double peak = quiet + 13 + 11 * strength;
+		double returnAt = peak - 5;
+		double loss = 0.60 + 0.40 * ramp(0, 0.32, strength);
+		double recovery = ramp(returnAt, duration * 0.87, age);
+		double world = 1 - loss * ramp(0, 2, age) * (1 - recovery);
+		double ring = ramp(quiet, peak, age) * (1 - ramp(peak, duration, age));
+		return new Envelope(world, ring);
+	}
+
+	private static double ramp(double start, double end, double age) {
+		return smooth(Math.clamp((age - start) / (end - start), 0, 1));
 	}
 
 	public void clear(final Minecraft minecraft) {
@@ -115,7 +128,7 @@ public final class ShockwaveHearingManager {
 	}
 
 	private void applyCategoryGain(final Minecraft minecraft, final float gain) {
-		if (Math.abs(gain - appliedGain) < 0.002F) return;
+		if (gain == appliedGain || (gain > 0 && gain < 1 && Math.abs(gain - appliedGain) < 0.002F)) return;
 		for (SoundSource source : SoundSource.values()) {
 			if (source != SoundSource.MASTER) {
 				minecraft.getSoundManager().updateCategoryVolume(source, gain);
@@ -159,13 +172,11 @@ public final class ShockwaveHearingManager {
 		}
 
 		private void setIntensity(final double intensity) {
-			this.targetVolume = (float) Mth.clamp(0.07 + intensity * 0.25, 0.0, 0.32);
-			this.volume = targetVolume;
+			this.targetVolume = (float) (0.034 + intensity * 0.105);
 		}
 
 		private void setEnvelope(final double envelope) {
-			this.volume = Math.max(0.001F,
-				targetVolume * (float) Mth.clamp(envelope, 0.0, 1.0));
+			this.volume = targetVolume * (float) Mth.clamp(envelope, 0.0, 1.0);
 		}
 
 		@Override public boolean canStartSilent() { return true; }

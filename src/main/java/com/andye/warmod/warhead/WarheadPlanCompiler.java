@@ -75,7 +75,7 @@ final class WarheadPlanCompiler {
             categoryCounts[WarheadMutationCategory.DECORATION.ordinal()],
             plan.fireMutations().size(), biomeQuarts,
             categoryCounts[WarheadMutationCategory.OTHER.ordinal()]);
-        boolean changed = blocks > 0L || biomeQuarts > 0L || !plan.fireMutations().isEmpty();
+        boolean changed = !plan.trees().isEmpty() || blocks > 0L || biomeQuarts > 0L || !plan.fireMutations().isEmpty();
         return new PlanStatistics(changed ? 1L : 0L, sections, blocks, biomeQuarts,
             semantic, plan.estimatedCost(), categorized, histogram);
     }
@@ -296,6 +296,11 @@ final class WarheadPlanCompiler {
                         }
                     } else if ((flags & WarheadSnapshotFlags.LOG) != 0) {
                         if ((flags & WarheadSnapshotFlags.NATURAL_TREE) != 0) {
+                            if (normalized > 0.38 && normalized < 0.78 && builders.trees.size() < 3
+                                && (snapshot.verticalFlagsAtWorld(x, y - 1, z) & WarheadSnapshotFlags.SOIL) != 0
+                                && NuclearPolicyHash.unit(packed ^ impact.seed()) < 0.68) {
+                                builders.trees.add(new PreparedChunkPlan.TreeSite(new BlockPos(x, y, z), expected));
+                            }
                             int column = (z & 15) * 16 + (x & 15);
                             replacement = NuclearVegetationPolicy.naturalLog(impact,
                                 palette, flags, y, snapshot.verticalSurfaceY(column),
@@ -489,6 +494,7 @@ final class WarheadPlanCompiler {
             new Long2ObjectOpenHashMap<>();
         private final Int2LongOpenHashMap biomeMasks = new Int2LongOpenHashMap();
         private final ArrayList<BlockPos> flash = new ArrayList<>();
+        private final ArrayList<PreparedChunkPlan.TreeSite> trees = new ArrayList<>();
         private final ArrayList<PreparedChunkPlan.ScorchSite> clay = new ArrayList<>();
         private final ArrayList<PreparedFireMutation> fire = new ArrayList<>();
         private final BitSet changedColumns = new BitSet(256);
@@ -565,10 +571,10 @@ final class WarheadPlanCompiler {
                 clay.sort(Comparator.comparingDouble(site -> NuclearPolicyHash.unit(site.position().asLong())));
                 clay.subList(FlashIgnition.PER_CHUNK, clay.size()).clear();
             }
-            long bytes = clay.size() * 56L + flash.size() * 32L + mutations * 13L + columns.length * 4L + fire.size() * 40L
+            long bytes = trees.size() * 48L + clay.size() * 56L + flash.size() * 32L + mutations * 13L + columns.length * 4L + fire.size() * 40L
                 + biomes.size() * 16L;
             return new PreparedChunkPlan(chunk, sourceRevision, activationTick,
-                blockSections, biomes, List.copyOf(fire), columns, bytes, flash, clay);
+                blockSections, biomes, List.copyOf(fire), columns, bytes, flash, clay, trees);
         }
     }
 

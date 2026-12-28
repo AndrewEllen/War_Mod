@@ -36,7 +36,7 @@ final class BlastDustField {
     // The companion shader has a lower discard threshold for fine vapour.
     // Keep the ordinary RGBA colour for vanilla and other Iris packs.
     enum Material {
-        FRAGMENT(2), DIRT(3), BANK(3), SPRAY(6);
+        FRAGMENT(2), DIRT(3), BANK(3), BILLOW(3), SPRAY(6);
         final int tag;
         Material(int tag) { this.tag = tag; }
     }
@@ -244,17 +244,27 @@ final class BlastDustField {
                 opacity *= 1 - 0.47F * suspension * (1 - banks) * smoothstep(radius / (body * 14));
                 float lift = height * (0.14F + 0.30F * patch + 0.085F * Mth.sin((float)age * 0.052F + 6 * patch));
                 float scatter = BlastRadiance.scatter(energy, x, floor, z, body * (nuclear ? 2.1F : 2.6F), patch) * (1 - 0.32F * swept);
-                int tone = (int)(99 + 54 * unit(h, 6) + 13 * banks);
+                float billow = smoothstep((patch - 0.35F) / 0.5F) * swept;
+                int tone = (int)(95 + 54 * unit(h, 6) + 13 * banks);
                 int tint = BlastRadiance.warm(tone * 0x010101 - 0x000914, scatter);
                 if (wet) {
                     int spray = BlastRadiance.warm(tone * 0x010101 + 0x000D1C, 0.34F * scatter);
                     tint = BlastRadiance.mix(tint, spray, water);
                 }
+                // Broad low silt carries smaller, rolling, optically thicker knots.
+                // Use the parent's sampled surface and swept position, never query
+                // terrain for individual lobes or pre-seed them ahead of the front.
+                float extent = smoothstep(1.45F - radius / (body * (nuclear ? 17 : 10)));
+                float opacityHere = opacity * billow * (0.38F + extent * 0.62F);
+                if (opacityHere > 0.047F && unit(h, 10) < (nuclear ? 0.49F : 0.80F)) {
+                    billows(result, h, x, floor, z, width, height, body, (float)elapsed, opacityHere,
+                        energy, wet, nuclear, patch);
+                }
                 // Ground dust scatters light but never burns. Switching
                 // to the incandescent material turned individual banks
                 // white, then snapped them dark as the flash decayed.
                 result.add(new Parcel(x, floor + lift, z, width, height, tint,
-                    BlastRadiance.light(0x900070, scatter), opacity * (0.25F + patch * 0.32F), floor,
+                    BlastRadiance.light(0x900070, scatter), opacity * (0.23F + patch * 0.26F), floor,
                     wet ? Material.SPRAY : Material.BANK, 0));
             }
         }
@@ -263,6 +273,44 @@ final class BlastDustField {
                 BlastEjectionProfile.create(seed, scale, nuclear));
         }
         return result;
+    }
+
+    static void billows(List<Parcel> out, long hash, float x, float floor, float z, float width,
+                        float height, float body, float age, float opacity, float energy,
+                        boolean wet, boolean nuclear, float density) {
+        float r = Math.max(0.01F, Mth.sqrt(x*x + z*z));
+        float ux = x / r, uz = z / r;
+        float rise = 1 - (float)Math.exp(-0.046F * Math.max(0, age + 5));
+        float curl = (age + 5) * (0.014F + 0.018F * unit(hash, 11));
+        float light = BlastRadiance.scatter(energy, x, floor, z, body * (nuclear ? 2.5F : 3.4F), density);
+        float column = (wet ? 0.24F : 0.58F) * body * (0.26F + 0.74F * unit(hash, 12));
+        float loft = Math.min(width * (nuclear ? 1.1F : 2.3F), height * 0.64F + column);
+        int lobes = 3 + (int)(unit(hash, 13) * 3);
+        for (int j = 0; j < lobes; j++) {
+            long k = mix(hash + j * 0x7A56AE45L);
+            float a = curl + j * 2.39996F;
+            float across = width * (unit(k, 14) - 0.5F) * 1.45F;
+            float outward = width * (0.31F * Mth.cos(a) + 0.34F * (unit(k, 15) - 0.5F));
+            float y = loft * (0.24F + 0.86F * rise) * (0.46F + 0.38F * Mth.sin(a) + 0.39F * unit(k, 16));
+            float size = (0.18F + 0.43F * unit(k, 17)) * (width + 0.32F * loft);
+            float h = size * ((wet ? 0.29F : 0.44F) + (wet ? 0.38F : 0.70F) * unit(k, 18));
+            // The upstream faces catch warm light. The cores stay gray and the
+            // cooler, sunlit upper edges and spray keep their own colour.
+            float facing = Math.clamp(0.53F - outward / width, 0F, 1F);
+            float shade = Math.clamp(0.4F * y / Math.max(0.1F, loft) + 0.55F * unit(k, 19), 0F, 1F);
+            float scatter = light * (0.04F + 1.12F * facing * facing) * (0.36F + 0.92F * shade);
+            int tint = dustTint(wet, shade, scatter);
+            float alpha = opacity * (wet ? 0.92F : 0.62F) * (0.60F + 0.40F * unit(k, 20));
+            out.add(new Parcel(x + ux * outward - uz * across, floor + y, z + uz * outward + ux * across,
+                size, h, tint, BlastRadiance.light(0xB00080, scatter), Math.min(0.84F, alpha),
+                floor, Material.BILLOW, (k & 1) == 0 ? 1 : -1));
+        }
+    }
+
+    static int dustTint(boolean wet, float shade, float light) {
+        int color = wet ? BlastRadiance.mix(0x81939D, 0xF1F6F9, shade)
+            : BlastRadiance.mix(0x3B3939, 0xF8F4E9, shade);
+        return BlastRadiance.warm(color, (wet ? 0.35F : 1.02F) * light);
     }
 
     // Integrated exponential drag, normalised to the parcel's final
@@ -400,7 +448,7 @@ final class BlastDustField {
         float r = Math.max(0.001F, Mth.sqrt(p.x * p.x + p.z * p.z));
         float tx = (p.x * horizontal.z - p.z * horizontal.x) / r;
         float ty = (p.x * sky.z - p.z * sky.x) / r;
-        float radial = p.material == Material.SPRAY ? 0.54F : 0.43F;
+        float radial = p.material == Material.BILLOW ? 0.84F : p.material == Material.SPRAY ? 0.54F : 0.43F;
         float radial2 = radial * radial;
         float excess = 1 - radial2;
         float rise = sky.y * p.height / p.width;
@@ -423,7 +471,7 @@ final class BlastDustField {
         for (Parcel p : parcels) {
             float height = Mth.lerp(Math.abs(normal.y), p.height, p.width);
             Vector3f across = right, vertical = up;
-            if (p.material == Material.BANK || p.material == Material.SPRAY) {
+            if (p.material == Material.BANK || p.material == Material.SPRAY || p.material == Material.BILLOW) {
                 projectBank(p, horizontal, sky, normal, axis, side);
                 height = p.width;
                 across = axis;
@@ -446,6 +494,7 @@ final class BlastDustField {
 
     private static void vertex(PoseStack.Pose pose, VertexConsumer buffer, Parcel p,
         Vector3f right, Vector3f up, Vector3f normal, float dx, float dy, float u, float v) {
+        if (p.material == Material.BILLOW && p.roll < 0) u = 1 - u;
         buffer.addVertex(pose, p.x + right.x * dx + up.x * dy, p.y + right.y * dx + up.y * dy,
                 p.z + right.z * dx + up.z * dy)
             .setColor(p.rgb >> 16, p.rgb >> 8 & 255, p.rgb & 255, (int)(p.opacity * 255))

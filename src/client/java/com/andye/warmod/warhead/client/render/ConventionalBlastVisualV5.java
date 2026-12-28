@@ -105,7 +105,58 @@ public final class ConventionalBlastVisualV5 {
     public static void renderSmokeShroud(final PoseStack.Pose pose,
         final VertexConsumer buffer, final double age, final float visualScale,
         final long seed, final WarheadMesh.Lod lod, final Quaternionf camera) {
+        renderSmokeSkirt(pose, buffer, (float)age, visualScale, seed, lod, camera);
         renderTurbulentShroud(pose, buffer, age, visualScale, seed, lod, camera);
+    }
+
+    // Tightly grouped pockets roll away from the hot base, then curl back up.
+    // The centre stays porous. Outlying lobes ride above the forest canopy.
+    static float skirtRadius(float age, float scale) {
+        return (2 + 13.5F * scale) * (float)-Math.expm1(-Math.max(0, age) / (4.4F + scale * 3));
+    }
+
+    private static void renderSmokeSkirt(PoseStack.Pose pose, VertexConsumer buffer,
+            float age, float scale, long seed, WarheadMesh.Lod lod, Quaternionf camera) {
+        if (age <= 0 || age >= 204) return;
+        Basis basis = Basis.from(camera);
+        int lobes = 12 + (int)(unit(seed, 80) * 7);
+        int samples = switch (lod) { case NEAR -> 36; case MEDIUM -> 22; case FAR -> 13; };
+        float coverage = (float)Math.sqrt(28.0 / samples);
+        float heat = BlastRadiance.intensity(age, false);
+        for (int i = 0; i < lobes; i++) {
+            long key = mix(seed + 0x39AF7F4EL * (i + 1));
+            float angle = (i + signed(key, 0) * 0.37F) * Mth.TWO_PI / lobes;
+            float t = age - 0.7F - unit(key, 1) * 6;
+            if (t <= 0) continue;
+            boolean low = unit(key, 2) < 0.46F;
+            float radius = skirtRadius(t, scale);
+            float curl = t * (0.027F + 0.022F * unit(key, 3));
+            float swell = 1 - (float)Math.exp(-0.048 * t);
+            float reach = (low ? 1.36F : 0.95F) + 0.54F * unit(key, 4);
+            float height = (low ? 0.32F : 0.49F) + 0.42F * unit(key, 5);
+            float up = (low ? 0.24F : 0.94F) * swell * (0.7F + 0.8F * unit(key, 6));
+            float spin = 0.9F * signed(key, 7);
+            for (int j = 0; j < samples; j++) {
+                long cell = mix(key + 393241L * j);
+                float ageHere = t - unit(cell, 0) * 5;
+                if (ageHere <= 0) continue;
+                float alpha = smoothstep(ageHere / 5) * (1 - smoothstep((ageHere - 38 - unit(cell, 1) * 68) / 90));
+                if (alpha < 0.01F) continue;
+                float roll = curl + j * 2.39996F;
+                float track = reach + 0.27F * Mth.cos(roll) + signed(cell, 2) * 0.19F
+                    + swell * (low ? 0.71F : -0.16F);
+                float a = angle + signed(cell, 3) * 0.26F + spin * swell * 0.28F;
+                float y = height + up + Mth.sin(roll) * 0.22F + signed(cell, 4) * 0.25F;
+                float size = radius * (0.13F + 0.22F * unit(cell, 5)) * (1 + 0.42F * swell) * coverage;
+                float light = heat * (low ? 0.34F : 0.44F) * (1 - 0.63F * unit(cell, 6))
+                    * (1 - 0.58F * smoothstep((track - 0.8F) / 0.9F));
+                int tone = (int)((low ? 82 : 36) + unit(cell, 7) * 45 + 14 * Mth.sin(roll));
+                int rgb = BlastRadiance.warm(tone * 0x010101, light);
+                billboard(pose, buffer, radius * track * Mth.cos(a), radius * y, radius * track * Mth.sin(a),
+                    size, spin * curl + j, rgb >> 16, rgb >> 8 & 255, rgb & 255,
+                    alpha * (low ? 0.38F : 0.59F), BlastRadiance.light(0x980080, light), basis);
+            }
+        }
     }
 
     public static DebugSnapshot debugSnapshot() {
@@ -422,7 +473,7 @@ public final class ConventionalBlastVisualV5 {
             long random = mix(seed ^ 0x5348524F55445F37L
                 ^ index * 0x94D049BB133111EBL);
             if (unit(random, 22) > BILLOW_RETENTION) continue;
-            float onset = unit(random, 0) * 60.0F;
+            float onset = unit(random, 0) * 37.0F;
             float localAge = age - onset;
             if (localAge < 0.0F) continue;
             float life = ConventionalSmokeShroudPolicy.individualLifetime(unit(random, 1));
@@ -432,9 +483,9 @@ public final class ConventionalBlastVisualV5 {
                 + localAge * signed(random, 3) * 0.0044F;
             float sectorWave = 0.5F + 0.32F * Mth.sin(angle * 5.0F + age * 0.045F)
                 + 0.18F * Mth.sin(angle * 11.0F + 0.065F * age + unit(random, 4));
-            float radial = bodyRadius * (0.68F + unit(random, 5) * 0.31F)
+            float radial = skirtRadius(localAge, scale) * (0.80F + unit(random, 5) * 0.46F)
                 * (1.0F - progress * 0.22F);
-            float heightBand = bodyRadius * (0.20F + sectorWave * 0.78F)
+            float heightBand = skirtRadius(localAge, scale) * (0.31F + sectorWave * 1.04F)
                 + signed(random, 6) * bodyRadius * 0.20F;
             float settleStart = ConventionalSmokeShroudPolicy.settlingStart(unit(random, 7));
             float settle = smoothstep(Mth.clamp((age - settleStart)
@@ -461,7 +512,7 @@ public final class ConventionalBlastVisualV5 {
             float fade = progress < fadeStart ? 1.0F
                 : smoothstep(Mth.clamp((1.0F - progress)
                     / Math.max(0.025F, 1.0F - fadeStart), 0.0F, 1.0F));
-            float alpha = (0.46F + unit(random, 15) * 0.29F) * fade
+            float alpha = (0.56F + unit(random, 15) * 0.29F) * fade
                 * smoothstep(Mth.clamp(localAge / 10, 0, 1))
                 * ConventionalSmokeShroudPolicy.coverage(rawAge)
                 * ConventionalSmokeShroudPolicy.systemFade(rawAge);
@@ -594,29 +645,38 @@ public final class ConventionalBlastVisualV5 {
     }
 
 
-    private record Basis(Vector3f right, Vector3f up, Vector3f normal) {
-        private static Basis from(final Quaternionf camera) {
+    record Basis(Vector3f right, Vector3f up, Vector3f normal) {
+        static Basis from(final Quaternionf camera) {
             return new Basis(new Vector3f(1.0F, 0.0F, 0.0F).rotate(camera),
                 new Vector3f(0.0F, 1.0F, 0.0F).rotate(camera),
                 new Vector3f(0.0F, 0.0F, 1.0F).rotate(camera));
         }
     }
 
-    private static void billboard(final PoseStack.Pose pose,
+    static void billboard(final PoseStack.Pose pose,
         final VertexConsumer buffer, final float centerX, final float centerY,
         final float centerZ, final float radius, final float rotation,
         final int red, final int green, final int blue, final float alpha,
         final int light, final Basis basis) {
+        billboard(pose, buffer, centerX, centerY, centerZ, radius, rotation,
+            red, green, blue, alpha, light, basis, 2);
+    }
+
+    static void billboard(final PoseStack.Pose pose,
+        final VertexConsumer buffer, final float centerX, final float centerY,
+        final float centerZ, final float radius, final float rotation,
+        final int red, final int green, final int blue, final float alpha,
+        final int light, final Basis basis, final int material) {
         float cosine = Mth.cos(rotation);
         float sine = Mth.sin(rotation);
         vertex(pose, buffer, centerX, centerY, centerZ, -radius, -radius,
-            cosine, sine, 0.0F, 1.0F, red, green, blue, alpha, light, basis);
+            cosine, sine, 0.0F, 1.0F, red, green, blue, alpha, light, basis, material);
         vertex(pose, buffer, centerX, centerY, centerZ, radius, -radius,
-            cosine, sine, 1.0F, 1.0F, red, green, blue, alpha, light, basis);
+            cosine, sine, 1.0F, 1.0F, red, green, blue, alpha, light, basis, material);
         vertex(pose, buffer, centerX, centerY, centerZ, radius, radius,
-            cosine, sine, 1.0F, 0.0F, red, green, blue, alpha, light, basis);
+            cosine, sine, 1.0F, 0.0F, red, green, blue, alpha, light, basis, material);
         vertex(pose, buffer, centerX, centerY, centerZ, -radius, radius,
-            cosine, sine, 0.0F, 0.0F, red, green, blue, alpha, light, basis);
+            cosine, sine, 0.0F, 0.0F, red, green, blue, alpha, light, basis, material);
     }
 
     private static void vertex(final PoseStack.Pose pose,
@@ -624,7 +684,7 @@ public final class ConventionalBlastVisualV5 {
         final float centerZ, final float localX, final float localY,
         final float cosine, final float sine, final float u, final float v,
         final int red, final int green, final int blue, final float alpha,
-        final int light, final Basis basis) {
+        final int light, final Basis basis, final int material) {
         float rotatedX = localX * cosine - localY * sine;
         float rotatedY = localX * sine + localY * cosine;
         float offsetX = basis.right.x * rotatedX + basis.up.x * rotatedY;
@@ -634,7 +694,7 @@ public final class ConventionalBlastVisualV5 {
                 centerZ + offsetZ)
             .setColor(red, green, blue,
                 Mth.clamp((int) (alpha * 255.0F), 0, 255))
-            .setUv(WarheadRenderPipelines.blastU(u, 2), v).setOverlay(OverlayTexture.NO_OVERLAY).setLight(light)
+            .setUv(WarheadRenderPipelines.blastU(u, material), v).setOverlay(OverlayTexture.NO_OVERLAY).setLight(light)
             .setNormal(pose, basis.normal.x, basis.normal.y, basis.normal.z);
     }
 
@@ -651,12 +711,12 @@ public final class ConventionalBlastVisualV5 {
         return value ^ value >>> 31;
     }
 
-    private static float unit(final long value, final int lane) {
+    static float unit(final long value, final int lane) {
         long mixed = mix(value + lane * 0x9E3779B97F4A7C15L);
         return (float) ((mixed >>> 40) * 0x1.0p-24);
     }
 
-    private static float signed(final long value, final int lane) {
+    static float signed(final long value, final int lane) {
         return unit(value, lane) * 2.0F - 1.0F;
     }
 }

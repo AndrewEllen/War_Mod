@@ -75,9 +75,19 @@ if (tag == 6 || tag == 7) {
     if (rr > 0.99) discard;
     vec2 tile = (floor(p*15.0)+0.5)/15.0;
     float cloudlet = textureLod(warModNoise,0.5+0.5*tile,0.0).a;
-    float fall = tag == 3 ? mix(rr,dot(tile,tile),0.16) : dot(tile,tile);
+    float fall = dot(tile,tile);
+    if (tag == 3) {
+        // Sample two fixed octaves in local space. The CPU mirrors the UV
+        // per lobe, keeping the folds stable as the temperature falls.
+        vec2 cell = (floor(p * 9.0) + 0.5) / 9.0;
+        float fold = textureLod(warModNoise, 0.42 + 0.23 * cell, 0.0).a;
+        float fine = textureLod(warModNoise, 0.57 - 0.33 * tile.yx, 0.0).a;
+        float relief = clamp(1.1 * (fold - 0.48) + 0.62 * (fine - 0.34), -0.45, 0.45);
+        fall = mix(rr, fall, 0.23) + relief * (0.68 - 0.60 * rr);
+        cloudlet *= 1.0 - 0.68 * relief;
+    }
     a = min(1.0,a*1.46) * (0.48 + 0.52*cloudlet) * (1.0 - smoothstep(0.22,0.95,fall));
-    if (a < 0.024) discard;
+    if (a < (tag == 3 ? 0.006 : 0.024)) discard;
     if (tag==2) {
         float warmth = smoothstep(0.09,0.65,tint.r-tint.b);
         float hot = warmth * smoothstep(0.40,0.96,tint.r);
@@ -100,10 +110,16 @@ if (tag == 6 || tag == 7) {
             a *= smoothstep(0.0,5.0,distance(solid,position_scene));
         }
 #endif
-        a *= 0.55;
-        c = mix(vec3(0.81,0.55,0.36),vec3(0.61,0.67,0.72),
-            smoothstep(0.01,0.09,tint.b-tint.r)) * tintLinear + vec3(0.045,0.037,0.04);
-        c = mix(c,c.r * vec3(2.6,1.7,1.25),warModBlast.w);
+        // Incoming RGB already carries the temperature of this part of
+        // the bank. Preserve neutral ash and cold mist in the shaded folds.
+        float daylight = smoothstep(-0.13, 0.31, sun_dir.y);
+        float heat = smoothstep(0.085, 0.53, tint.r - tint.b);
+        float rim = 0.4 + 0.6 * smoothstep(0.05, 0.83, fall);
+        float shade = 0.68 + 0.45 * cloudlet - 0.16 * p.y;
+        a *= 0.59;
+        c = tintLinear * (0.36 + 0.47 * daylight) * shade + vec3(0.009,0.011,0.016);
+        c += vec3(1.52, 0.84, 0.32) * (heat * tint.r * rim * shade);
+        c += vec3(1.26, 0.71, 0.37) * warModBlast.w * (0.18 + 0.62 * tint.r) * shade;
     }
 }
-if (a < (tag == 4 ? 0.00012 : tag >= 5 ? 0.003 : 0.024)) discard;
+if (a < (tag == 4 ? 0.00012 : tag >= 5 ? 0.003 : tag == 3 ? 0.006 : 0.024)) discard;

@@ -1,6 +1,8 @@
 package com.andye.warmod.warhead.client.render;
 
 import com.andye.warmod.warhead.client.WarheadVisualTiming;
+import com.andye.warmod.warhead.client.BlastGust;
+import com.andye.warmod.warhead.client.FalloutDrift;
 import com.andye.warmod.client.model.BlockbenchModelRenderType;
 import com.andye.warmod.icbm.client.IcbmTrailSample;
 import com.andye.warmod.icbm.client.render.IcbmExhaustRenderer;
@@ -85,6 +87,8 @@ public final class WarheadWorldRenderer {
                 debugSnapshot().activeRenderBackend());
         }
     }
+
+    private static final WastelandHaze HAZE = new WastelandHaze();
 
     private static void extract(final LevelExtractionContext context) {
         long extractionStarted = System.nanoTime();
@@ -237,7 +241,8 @@ public final class WarheadWorldRenderer {
         BlastSkyLight.apply(context.levelState(), lightSource, brightest);
         GroundRippleRenderer.setFront(waves, water,
             water == null && !GroundRippleRenderer.needsSceneLight()
-                ? null : BlastWaterSurface.sample(level, cameraPosition, gameTime));
+                ? null : BlastWaterSurface.sample(level, cameraPosition, gameTime),
+            HAZE.sample(level, cameraPosition, gameTime + partialTick, camera.fogType));
         /* Authoritative CPU fields remain warm even while verified GPU layers
            are selected, so a backend failure or runtime switch can recover on
            the next extraction frame without requiring another detonation. */
@@ -287,7 +292,8 @@ public final class WarheadWorldRenderer {
         ClientPerformanceTelemetry.recordMovingBlockStateConstructionNanos(
             Math.max(0L, System.nanoTime() - movingBlockStateStarted));
         currentFrame = new RenderFrame(cameraPosition, cameraOrientation, camera.depthFar,
-            List.copyOf(warheads), List.copyOf(impacts), List.copyOf(debris));
+            List.copyOf(warheads), List.copyOf(impacts), List.copyOf(debris),
+            BlastGust.sample(gameTime, partialTick), FalloutDrift.sample(gameTime, partialTick, cameraPosition));
 
         if (SharedConstants.IS_RUNNING_IN_IDE && gameTime != lastDebugTick
             && gameTime % 100L == 0L) {
@@ -306,7 +312,7 @@ public final class WarheadWorldRenderer {
     private static void collectSubmits(final LevelRenderContext context) {
         RenderFrame frame = currentFrame;
         if (frame == RenderFrame.EMPTY || (frame.warheads().isEmpty()
-            && frame.impacts().isEmpty() && frame.debris().isEmpty())) return;
+            && frame.impacts().isEmpty() && frame.debris().isEmpty() && frame.gust() == null && frame.drift() == null)) return;
         PoseStack poseStack = context.poseStack();
         if (poseStack == null) return;
         if (!frame.impacts().isEmpty()) {
@@ -320,6 +326,16 @@ public final class WarheadWorldRenderer {
             renderImpact(context, poseStack, frame, impact, blastParticles);
         }
         renderDebris(context, poseStack, frame, blastParticles);
+        if (frame.drift() != null) {
+            submitCloud(context, poseStack, blastParticles, WarheadRenderPipelines.NUCLEAR_SMOKE,
+                (pose, buffer) -> BlastGustRenderer.drift(pose, buffer, frame.drift(),
+                    frame.cameraPosition(), frame.cameraOrientation()));
+        }
+        if (frame.gust() != null) {
+            submitCloud(context, poseStack, blastParticles, WarheadRenderPipelines.NUCLEAR_SMOKE,
+                (pose, buffer) -> BlastGustRenderer.render(pose, buffer, frame.gust(),
+                    frame.cameraPosition(), frame.cameraOrientation()));
+        }
     }
 
     private static void renderWarhead(final LevelRenderContext context,
@@ -1069,8 +1085,8 @@ public final class WarheadWorldRenderer {
 
     private record RenderFrame(Vec3 cameraPosition, Quaternionf cameraOrientation, double farPlane,
         List<WarheadFrame> warheads, List<ImpactFrame> impacts,
-        List<DebrisFrame> debris) {
+        List<DebrisFrame> debris, BlastGust.Frame gust, FalloutDrift.Frame drift) {
         private static final RenderFrame EMPTY = new RenderFrame(Vec3.ZERO,
-            new Quaternionf(), 1024, List.of(), List.of(), List.of());
+            new Quaternionf(), 1024, List.of(), List.of(), List.of(), null, null);
     }
 }

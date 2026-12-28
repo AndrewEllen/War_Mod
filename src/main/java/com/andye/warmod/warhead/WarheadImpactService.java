@@ -177,6 +177,7 @@ public final class WarheadImpactService {
 					id);
 			}
 		} else {
+			BlastTreeFall.conventional(level, event.impactPosition(), craterProfile.horizontalRadius(), seed);
 			destroyedBlocks = TestExplosionService.createExplosion(level, owner, id,
 				event.impactPosition(), event.yield(), event.seed(), customFire);
 		}

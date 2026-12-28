@@ -15,6 +15,7 @@ layout(std140) uniform WaveInfo {
     vec4 patchOrigin; // camera XZ in patch, camera Y, nearest plane relative Y
     vec4 pulse; // signed pressure speed, reach, amplitude, settling duration
     vec4 blastLight; // camera-relative world position and strength for other packs
+    vec4 wasteland; // x = inside the fallout biome, blended at the border
 };
 in vec2 texCoord;
 out vec4 fragColor;
@@ -151,7 +152,7 @@ void main() {
         bend += flex.x * weight * (crest - 0.48 * trough + 0.16 * echo);
         light += weight * (0.105 * crest - 0.13 * trough + 0.03 * echo);
     }
-    if (blastLight.w <= 0.0 && dot(shift, shift) < 1e-12 && abs(bend) < 0.00001) discard;
+    if (wasteland.x <= 0.0 && blastLight.w <= 0.0 && dot(shift, shift) < 1e-12 && abs(bend) < 0.00001) discard;
     vec4 sampleClip = clip * vec4(pos - vec3(0, bend, 0), 1);
     vec2 offset = clamp(sampleClip.xy / sampleClip.w * 0.5 + 0.5 - texCoord, vec2(-0.043), vec2(0.043));
     vec2 uv = clamp(texCoord + offset + shift, vec2(0.001), vec2(0.999));
@@ -162,5 +163,13 @@ void main() {
     // Shallow highlights help the ridge read on low contrast textures.
     scene.rgb *= 1.0 + clamp(light, -0.22, 0.19);
     scene.rgb = relight(scene.rgb, direction, sky, water);
+    // Haze uses the composited scene, so pack-specific exposure and bright flashes survive.
+    if (wasteland.x > 0.0) {
+        float horizon = exp(-3.2 * abs(direction.y));
+        float fog = (0.10 + 0.22 * horizon) * (1.0 - exp(-max(0.0, range - 9.0) / 94.0));
+        float luma = dot(scene.rgb, vec3(0.2126, 0.7152, 0.0722));
+        vec3 ash = vec3(1.0, 0.91, 0.79) * (0.245 + 0.56 * luma);
+        scene.rgb = mix(scene.rgb, ash, fog * wasteland.x * (1.0 - smoothstep(0.6, 1.0, luma)));
+    }
     fragColor = scene;
 }

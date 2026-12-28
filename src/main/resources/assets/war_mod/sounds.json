@@ -6,6 +6,10 @@
     "blast_return_clear": { "sounds": ["war_mod:explosion/return_clear"] },
     "blast_return_dark": { "sounds": ["war_mod:explosion/return_dark"] },
     "stage_release": { "sounds": ["war_mod:missile/stage_release"] },
+    "front_crack": { "sounds": ["war_mod:explosion/front_crack"] },
+    "front_wind": { "sounds": ["war_mod:explosion/front_wind"] },
+    "settling": { "sounds": ["war_mod:explosion/settling"] },
+    "inrush": { "sounds": ["war_mod:explosion/inrush"] },
     "pressure_rumble": { "sounds": ["war_mod:pressure_rumble"] },
     "large_explosion_1_crack":  {
                                     "sounds":  [

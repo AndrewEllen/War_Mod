@@ -45,8 +45,8 @@ public final class GroundRippleRenderer {
         }
     }
 
-    private record Front(Wave[] waves, BlastWaterSurface.Pulse water, BlastWaterSurface.Patch patch, Vector4f light) {}
-    private static final int BYTES = 2 * 64 + (MAX_FRONTS * 2 + 4) * 16;
+    private record Front(Wave[] waves, BlastWaterSurface.Pulse water, BlastWaterSurface.Patch patch, Vector4f light, float haze) {}
+    private static final int BYTES = 2 * 64 + (MAX_FRONTS * 2 + 5) * 16;
     private static GpuTexture waterMap;
     private static GpuTextureView waterView;
     private static BlastWaterSurface.Patch uploaded;
@@ -66,9 +66,10 @@ public final class GroundRippleRenderer {
         return WarheadRenderPipelines.portable() && BlastSkyLight.snapshot().w > 0.001F;
     }
 
-    static void setFront(Wave[] waves, BlastWaterSurface.Pulse water, BlastWaterSurface.Patch patch) {
+    static void setFront(Wave[] waves, BlastWaterSurface.Pulse water, BlastWaterSurface.Patch patch, float haze) {
         Vector4f light = needsSceneLight() ? BlastSkyLight.snapshot() : null;
-        front = waves[0] == null && patch == null && light == null ? null : new Front(waves, water, patch, light);
+        front = waves[0] == null && patch == null && light == null && haze <= 0
+            ? null : new Front(waves, water, patch, light, haze);
     }
 
     public static void render(GameRenderer renderer) {
@@ -81,7 +82,7 @@ public final class GroundRippleRenderer {
         var camera = renderer.gameRenderState().levelRenderState.cameraRenderState;
         // A shell can refract sky and distant terrain beyond depthFar.
         // An observer inside it can only see the terrain ripple.
-        boolean visible = wave.patch != null || wave.light != null;
+        boolean visible = wave.haze > 0 || wave.patch != null || wave.light != null;
         for (Wave w : wave.waves) {
             if (w == null) break;
             double range = w.source.length();
@@ -170,6 +171,7 @@ public final class GroundRippleRenderer {
                 } else {
                     bytes.putLong(0).putLong(0);
                 }
+                bytes.putFloat(wave.haze).putFloat(0).putLong(0);
                 commands.writeToBuffer(parameters.slice(), bytes.flip());
             }
             commands.copyTextureToTexture(color, scene.getColorTexture(), 0, 0, 0, 0, 0, main.width, main.height);

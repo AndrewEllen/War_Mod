@@ -52,6 +52,10 @@ public final class ModSoundEvents {
 	public static final Identifier BLAST_RETURN_CLEAR_ID = id("blast_return_clear");
 	public static final Identifier BLAST_RETURN_DARK_ID = id("blast_return_dark");
 	public static final SoundEvent STAGE_RELEASE = sound("stage_release");
+	public static final SoundEvent FRONT_CRACK = sound("front_crack");
+	public static final SoundEvent FRONT_WIND = sound("front_wind");
+	public static final SoundEvent INRUSH = sound("inrush");
+	public static final SoundEvent SETTLING = sound("settling");
 	public static final SoundEvent PRESSURE_RUMBLE = sound("pressure_rumble");
 
 	public static void register() {
@@ -64,6 +68,10 @@ public final class ModSoundEvents {
 		register(BLAST_RETURN_DARK_ID, fixedRange(BLAST_RETURN_DARK_ID));
 		registerNamed("stage_release", STAGE_RELEASE);
 		registerNamed("pressure_rumble", PRESSURE_RUMBLE);
+		registerNamed("front_crack", FRONT_CRACK);
+		registerNamed("front_wind", FRONT_WIND);
+		registerNamed("inrush", INRUSH);
+		registerNamed("settling", SETTLING);
 		register(PROTOTYPE_EXPLOSION_NEAR_ID,PROTOTYPE_EXPLOSION_NEAR);register(PROTOTYPE_EXPLOSION_MEDIUM_ID,PROTOTYPE_EXPLOSION_MEDIUM);register(PROTOTYPE_EXPLOSION_FAR_ID,PROTOTYPE_EXPLOSION_FAR);register(PROTOTYPE_EXPLOSION_EXTREME_ID,PROTOTYPE_EXPLOSION_EXTREME);register(SILENT_ID,SILENT);register(PHALANX_FIRE_ID,PHALANX_FIRE);
 		register(MISSILE_ENGINE_NEAR_ID,MISSILE_ENGINE_NEAR);register(MISSILE_ENGINE_MEDIUM_ID,MISSILE_ENGINE_MEDIUM);register(MISSILE_ENGINE_FAR_ID,MISSILE_ENGINE_FAR);register(MISSILE_ENGINE_EXTREME_ID,MISSILE_ENGINE_EXTREME);
 		register(TERMINAL_RUSH_NEAR_ID,TERMINAL_RUSH_NEAR);register(TERMINAL_RUSH_MEDIUM_ID,TERMINAL_RUSH_MEDIUM);register(TERMINAL_RUSH_FAR_ID,TERMINAL_RUSH_FAR);register(TERMINAL_RUSH_EXTREME_ID,TERMINAL_RUSH_EXTREME);

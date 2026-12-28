@@ -21,10 +21,10 @@ public abstract class ParticlePressureMixin implements ParticlePressureWave.Rece
         double dz = z - wave.center().z;
         double squared = dx * dx + dy * dy + dz * dz;
         double impulse = wave.impulse(squared);
-        if (impulse <= 0) return;
+        if (impulse == 0 || squared < 1.0e-6) return;
         double scale = impulse / Math.sqrt(squared);
         xd += dx * scale;
-        yd += dy * scale + 0.17 * impulse;
+        yd += dy * scale + 0.17 * Math.abs(impulse);
         zd += dz * scale;
     }
 }

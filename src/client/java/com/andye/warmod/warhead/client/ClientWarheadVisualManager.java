@@ -155,6 +155,7 @@ public final class ClientWarheadVisualManager {
 		ParticlePressureWave.update(this.activeImpacts.values(), gameTime, client.player);
 		this.deliverSupplementalImpactShake(client, gameTime);
 		this.deliverNuclearReturnShake(client, gameTime);
+		FalloutDrift.tick(client, gameTime);
 
 		long terrainStarted = System.nanoTime();
 		long terrainDeadline = terrainStarted + TERRAIN_BUILD_BUDGET_NANOS;
@@ -205,6 +206,7 @@ public final class ClientWarheadVisualManager {
 		this.activeWarheads.clear();
 		this.activeImpacts.clear();
 		ParticlePressureWave.clear();
+		BlastGust.clear();
 		this.stopRumble();
 		this.preImpactShockfronts.clear();
 		this.volumetricImpacts.clear();
@@ -231,6 +233,7 @@ public final class ClientWarheadVisualManager {
 			this.activeWarheads.clear();
 			this.activeImpacts.clear();
 			ParticlePressureWave.clear();
+			BlastGust.clear();
 			this.stopRumble();
 			this.preImpactShockfronts.clear();
 			this.volumetricImpacts.clear();
@@ -251,6 +254,7 @@ public final class ClientWarheadVisualManager {
 			this.activeWarheads.clear();
 			this.activeImpacts.clear();
 			ParticlePressureWave.clear();
+			BlastGust.clear();
 			this.stopRumble();
 			this.preImpactShockfronts.clear();
 			this.volumetricImpacts.clear();
@@ -356,8 +360,11 @@ public final class ClientWarheadVisualManager {
 			if (this.deliveredVisualShake.contains(id)
 				|| !WarheadVisualMath.pressureArrived(age, distance, nuclear, state.visualScale())) continue;
 			float radiusScale = WarheadYieldScaling.radiusScale(state.payloadType(), state.visualScale());
+			double exposure = localExposure(client, state.impactPosition());
 			ExplosionShakeManager.INSTANCE.addVisualImpact(state.visualSeed(), distance, radiusScale,
-				nuclear, localExposure(client, state.impactPosition()));
+				nuclear, exposure);
+			BlastGust.arrive(client, state, gameTime, nuclear, false, exposure,
+				age - distance / WarheadVisualMath.AIR_SHOCKWAVE_SPEED_BLOCKS_PER_TICK);
 			this.deliveredVisualShake.add(id);
 		}
 		// One listener-relative bed regardless of salvo size. The acoustic
@@ -387,11 +394,14 @@ public final class ClientWarheadVisualManager {
 			double maximum = WarheadVisualMath.nuclearReturnWaveMaximumRadius(radiusScale);
 			if (distance > maximum) { this.deliveredReturnShake.add(id); continue; }
 			double arrival = WarheadVisualMath.nuclearReturnWaveArrivalTicks(distance, radiusScale);
-            if (WarheadVisualTiming.age(state.payloadType(), state.ageTicks(gameTime, 0.0))
-                + 1.0E-4 < arrival) continue;
+			double age = WarheadVisualTiming.age(state.payloadType(), state.ageTicks(gameTime, 0.0));
+			if (age + 1.0E-4 < arrival) continue;
+			double exposure = localExposure(client, state.impactPosition());
 			ExplosionShakeManager.INSTANCE.addVisualImpact(
 				state.visualSeed() ^ 0x52455455524E5741L, distance, radiusScale * 0.72, true,
-				0.085 * localExposure(client, state.impactPosition()));
+				0.18 * exposure);
+			BlastGust.arrive(client, state, gameTime, true, true, exposure, age - arrival);
+			FalloutDrift.begin(state, gameTime - (long)(age - arrival), exposure);
 			this.deliveredReturnShake.add(id);
 		}
 	}

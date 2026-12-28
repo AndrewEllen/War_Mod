@@ -212,6 +212,7 @@ public final class WarheadPreparedCommitManager {
     }
 
     private static synchronized void tick(final ServerLevel level) {
+        BlastTreeFall.tick(level);
         ArrayDeque<Commit> commits = COMMITS.get(level);
         if (commits == null || commits.isEmpty()) return;
         try (var permit = WarModServerWorkScheduler.acquire(level,
@@ -265,6 +266,7 @@ public final class WarheadPreparedCommitManager {
     }
 
     private static void clearLevel(final ServerLevel level) {
+        BlastTreeFall.clear(level);
         ArrayDeque<Commit> commits = COMMITS.remove(level);
         if (commits == null) return;
         for (Commit commit : commits) {
@@ -290,7 +292,7 @@ public final class WarheadPreparedCommitManager {
     }
 
     private static boolean hasRadial(final PreparedChunkPlan plan) {
-        if (!plan.biomeSections().isEmpty()
+        if (!plan.trees().isEmpty() || !plan.biomeSections().isEmpty()
             || plan.fireMutations().stream().anyMatch(fire -> !fire.crater())) return true;
         return plan.blockSections().stream()
             .anyMatch(section -> section.phase() == PreparedMutationPhase.RADIAL_AFTERMATH
@@ -588,6 +590,11 @@ public final class WarheadPreparedCommitManager {
             LevelChunk chunk = level.getChunkSource().getChunkNow(
                 chunkPlan.chunk().x(), chunkPlan.chunk().z());
             if (chunk == null) return;
+            // Check the live crown before radial stripping. The section revision checks
+            // below reject stale pale-log mutations where the trunk has moved.
+            if (applyRadial && !chunkPlan.trees().isEmpty()) {
+                BlastTreeFall.radial(level, plan.center(), chunkPlan.trees());
+            }
             ServerPlayer source = sourcePlayer(level);
             ChangeBounds bounds = new ChangeBounds();
             Map<Integer, ShortOpenHashSet> sectionChanges = new HashMap<>();

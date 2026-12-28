@@ -3,6 +3,7 @@ package com.andye.warmod.warhead.client;
 import com.andye.warmod.warhead.WarheadEffectProfile;
 import com.andye.warmod.warhead.WarheadPayloadType;
 import com.andye.warmod.warhead.WarheadVisualMath;
+import com.andye.warmod.warhead.WarheadYieldScaling;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.phys.Vec3;
 
@@ -29,7 +30,18 @@ public record ParticlePressureWave(Vec3 center, double innerSquared, double oute
             double age = impact.ageTicks(time, 0);
             double step = WarheadVisualMath.AIR_SHOCKWAVE_SPEED_BLOCKS_PER_TICK;
             double inner = Math.max(0, (age - 1) * step);
-            if (age <= 0 || inner >= range) continue;
+            if (age <= 0) continue;
+            if (nuclear && inner >= range) {
+                float scale = WarheadYieldScaling.radiusScale(impact.payloadType(), impact.visualScale());
+                var back = returnSweep(impact.impactPosition(), age * WarheadVisualMath.NUCLEAR_TIME_SCALE, scale);
+                if (back != null && Math.abs(back.center.distanceTo(player.position()) - Math.sqrt(back.innerSquared))
+                        < 160 + Math.sqrt(back.outerSquared) - Math.sqrt(back.innerSquared)) {
+                    nearby[count++] = back;
+                    if (count == nearby.length) break;
+                }
+                continue;
+            }
+            if (inner >= range) continue;
             double outer = Math.min(range, age * step);
             Vec3 center = impact.impactPosition();
             if (Math.abs(center.distanceTo(player.position()) - outer) > 160 + step) continue;
@@ -37,6 +49,13 @@ public record ParticlePressureWave(Vec3 center, double innerSquared, double oute
             nearby[count++] = new ParticlePressureWave(center, inner * inner, outer * outer, strength);
             if (count == nearby.length) break;
         }
+    }
+
+    static ParticlePressureWave returnSweep(Vec3 center, double age, float scale) {
+        double outer = WarheadVisualMath.nuclearReturnFront(age - WarheadVisualMath.NUCLEAR_TIME_SCALE, scale);
+        double inner = WarheadVisualMath.nuclearReturnFront(age, scale);
+        if (outer <= inner) return null;
+        return new ParticlePressureWave(center, inner * inner, outer * outer, -0.48);
     }
 
     public static void apply(Receiver receiver) {

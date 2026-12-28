@@ -8,6 +8,22 @@ import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
 
 final class BlastDustFieldTest {
+    @Test void thickDustHasShadedCoresAndIrregularSunlitEdges() {
+        var dry = new java.util.ArrayList<BlastDustField.Parcel>();
+        var wet = new java.util.ArrayList<BlastDustField.Parcel>();
+        for (int i = 0; i < 10; i++) {
+            BlastDustField.billows(dry, i, 30, 8, 40, 8, 5, 18, 28, 1, 1, false, false, .8F);
+            BlastDustField.billows(wet, i, 30, 8, 40, 8, 5, 18, 28, 1, 1, true, false, .8F);
+        }
+        assertTrue(dry.size() >= 30 && dry.size() <= 50);
+        assertTrue(dry.stream().map(p -> p.rgb()).distinct().count() > 20);
+        assertTrue(dry.stream().map(p -> p.width()).distinct().count() > 20);
+        assertTrue(dry.stream().allMatch(p -> p.bottom() == 8 && p.y() > 8 && p.opacity() < 1));
+        assertTrue(dry.stream().mapToDouble(p -> p.y()).average().orElseThrow()
+            > wet.stream().mapToDouble(p -> p.y()).average().orElseThrow());
+        assertTrue(BlastDustField.dustTint(false, 0.6F, 0.8F) > BlastDustField.dustTint(false, 0.6F, 0));
+    }
+
     private static final BlastEjectionProfile FULL = new BlastEjectionProfile(
         15, 0, (float)(Math.PI * 2), 0.56F, 1);
     @Test
