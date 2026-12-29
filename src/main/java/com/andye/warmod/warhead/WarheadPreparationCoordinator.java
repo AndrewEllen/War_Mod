@@ -655,6 +655,7 @@ public final class WarheadPreparationCoordinator {
         final LevelState state, final Preparation preparation) {
         if (preparation.cancelled || preparation.published) return;
         boolean allComplete = true;
+        long bytes = -1;
         for (WarheadSnapshotRequirement requirement : preparation.requirements) {
             ImpactCompile compile = preparation.compiles.get(requirement.impact().impactId());
             boolean complete = !compile.failed && compile.inFlightChunks.isEmpty()
@@ -662,9 +663,9 @@ public final class WarheadPreparationCoordinator {
             allComplete &= complete;
             if (complete && !compile.readyReported) {
                 compile.readyReported = true;
+                if (bytes < 0) bytes = snapshotBytes(preparation);
                 WarheadLifecycleDiagnostics.planReady(level, preparation.id,
-                    requirement.impact().impactId(), compile.statistics.snapshot(),
-                    snapshotBytes(preparation));
+                    requirement.impact().impactId(), compile.statistics.snapshot(), bytes);
             }
             if (!complete || compile.sealed
                 || preparation.readyPlans.containsKey(requirement.impact().impactId())) continue;
@@ -675,7 +676,7 @@ public final class WarheadPreparationCoordinator {
         }
         if (!allComplete) return;
         preparation.published = true;
-        recordProgress(level, preparation);
+        recordProgress(level, preparation, bytes < 0 ? snapshotBytes(preparation) : bytes);
         for (long packed : preparation.snapshotOrder) {
             WarheadChunkSnapshot snapshot = preparation.snapshots.get(packed);
             if (snapshot != null) {
@@ -731,9 +732,13 @@ public final class WarheadPreparationCoordinator {
 
     private static void recordProgress(final ServerLevel level,
         final Preparation preparation) {
+        recordProgress(level, preparation, snapshotBytes(preparation));
+    }
+
+    private static void recordProgress(final ServerLevel level,
+        final Preparation preparation, final long bytes) {
         PreparationProgress progress = preparation.progress(level);
-        WarheadLifecycleDiagnostics.progress(level, preparation.id, progress,
-            snapshotBytes(preparation));
+        WarheadLifecycleDiagnostics.progress(level, preparation.id, progress, bytes);
         WarModPerformanceDiagnostics.gauge(
             WarModPerformanceDiagnostics.Gauge.WARHEAD_REQUIRED_CHUNKS,
             progress.requiredChunks());

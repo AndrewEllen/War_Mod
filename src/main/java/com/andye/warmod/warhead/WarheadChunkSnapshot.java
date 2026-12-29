@@ -31,6 +31,7 @@ final class WarheadChunkSnapshot {
     private final int[] oceanTopY;
     private final WarheadStateMetadata metadata;
     private final Int2ObjectOpenHashMap<WarheadPackedSection> packedSections;
+    private final long packedBytes;
     private final byte[] sectionCoverage;
     private final int[] requiredFeaturesBySection;
     private final Long2IntOpenHashMap haloStateIds;
@@ -86,6 +87,7 @@ final class WarheadChunkSnapshot {
         this.metadata = null;
         this.sources = null;
         this.packedSections = new Int2ObjectOpenHashMap<>();
+        this.packedBytes = 0;
         this.sectionCoverage = new byte[sectionRevisions.length];
         java.util.Arrays.fill(this.sectionCoverage,
             WarheadSectionCoverage.CAPTURED_PACKED.wireId());
@@ -163,9 +165,16 @@ final class WarheadChunkSnapshot {
         this.metadata = metadata;
         this.sources = sources;
         this.packedSections = new Int2ObjectOpenHashMap<>();
+        long bytes = 0;
         for (WarheadPackedSection section : packedSections) {
-            this.packedSections.put(section.sectionY(), section);
+            var previous = this.packedSections.put(section.sectionY(), section);
+            bytes += section.estimatedBytes();
+            if (previous != null) bytes -= previous.estimatedBytes();
         }
+        // Progress is sampled repeatedly across overlapping preparations.
+        // Keep the immutable portion constant. Worker-derived arrays are
+        // still counted below once their respective volatile flags are set.
+        this.packedBytes = bytes;
         this.sectionCoverage = sectionCoverage.clone();
         this.requiredFeaturesBySection = requiredFeaturesBySection.clone();
         this.haloStateIds = halo;
@@ -351,7 +360,7 @@ final class WarheadChunkSnapshot {
             + (long)(motionTopY.length + oceanTopY.length) * Integer.BYTES
             + sectionCoverage.length + (long)requiredFeaturesBySection.length * Integer.BYTES
             + (long)haloStateIds.size() * (Long.BYTES + Integer.BYTES);
-        for (WarheadPackedSection section : packedSections.values()) bytes += section.estimatedBytes();
+        bytes += packedBytes;
         if (surfaceTerrainDerived) {
             bytes += (long)terrainSurfaceY.length * Integer.BYTES;
         }

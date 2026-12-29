@@ -134,15 +134,11 @@ public final class WarheadPreparationLeaseManager {
         /* Snapshot capture reads a two-block surface border from each cardinal
          * neighbour.  Do not spend the shared server-thread budget repeatedly
          * attempting a chunk whose leased read domain is still loading. */
-        ChunkPos chunk = ChunkPos.unpack(packedChunk);
-        return fullChunkReady(level, state,
-                new ChunkPos(chunk.x() - 1, chunk.z()).pack())
-            && fullChunkReady(level, state,
-                new ChunkPos(chunk.x() + 1, chunk.z()).pack())
-            && fullChunkReady(level, state,
-                new ChunkPos(chunk.x(), chunk.z() - 1).pack())
-            && fullChunkReady(level, state,
-                new ChunkPos(chunk.x(), chunk.z() + 1).pack());
+        int x = ChunkPos.getX(packedChunk), z = ChunkPos.getZ(packedChunk);
+        return fullChunkReady(level, state, ChunkPos.pack(x - 1, z))
+            && fullChunkReady(level, state, ChunkPos.pack(x + 1, z))
+            && fullChunkReady(level, state, ChunkPos.pack(x, z - 1))
+            && fullChunkReady(level, state, ChunkPos.pack(x, z + 1));
     }
 
     public static synchronized void release(final ServerLevel level,
@@ -216,8 +212,9 @@ public final class WarheadPreparationLeaseManager {
                 if (lease.nextPriority >= lease.priority.size()) lease.nextPriority = 0;
                 long packed = lease.priority.getLong(lease.nextPriority++);
                 inspected++;
-                if (state.references.count(packed) <= 0 || state.ticketed.contains(packed)
-                    || state.retryAfter.get(packed) > now) continue;
+                // An active lease owns every member of its priority list. Most
+                // shared tickets are already held by an earlier preparation.
+                if (state.ticketed.contains(packed) || state.retryAfter.get(packed) > now) continue;
                 ChunkPos chunk = ChunkPos.unpack(packed);
                 try {
                     CompletableFuture<?> future = level.getChunkSource()
@@ -243,7 +240,7 @@ public final class WarheadPreparationLeaseManager {
     private static boolean fullChunkReady(final ServerLevel level,
         final LevelState state, final long packed) {
         CompletableFuture<?> future = state.loads.get(packed);
-        if (!state.ticketed.contains(packed) || future == null || !future.isDone()
+        if (future == null || !future.isDone()
             || future.isCompletedExceptionally()) return false;
         return level.getChunkSource().getChunkNow(ChunkPos.getX(packed), ChunkPos.getZ(packed)) != null;
     }
