@@ -13,6 +13,8 @@
         int tag = int(floor((uv.x + 0.25) / 4.0));
         float band = floor((uv.y+0.1)*0.5);
         vec2 p = 2.0 * (uv - vec2(float(tag)*4.0,2.0*band)) - 1.0;
+        // Skip transparent corners before reading terrain and cloud depth.
+        if ((tag == 2 || tag == 3) && dot(p,p) > 0.99) discard;
         vec3 physical = (position_scene - gbufferModelViewInverse[3].xyz) * exp2(band/64.0);
         float rangeToParticle = length(physical);
         vec3 ray = physical / max(0.001,rangeToParticle);

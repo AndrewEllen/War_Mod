@@ -113,15 +113,15 @@ public final class GroundDustFrontRenderer {
     }
 
     static List<Crest> cloud(ClientLevel level, Vec3 origin, Vec3 listener,
-        long seed, float scale, double age, float radiusScale) {
+        long seed, float scale, double age, float radiusScale, BlastOverlap.Slice slice) {
         var result = new ArrayList<Crest>();
         double distance = origin.distanceTo(listener);
         if (nearWake(distance, age, radiusScale))
-            wake(result, level, origin, listener, age, seed, radiusScale);
+            wake(result, level, origin, listener, age, seed, radiusScale, slice);
         // Sample the actual excavated floor. Early terrain spokes describe the
         // pre-impact ground and otherwise leave a clear void below the rim.
         if (distance < 310 && age > 24 && age < 1980)
-            bowl(result, level, origin, age, seed, scale);
+            bowl(result, level, origin, age, seed, scale, slice);
         return result;
     }
 
@@ -134,13 +134,15 @@ public final class GroundDustFrontRenderer {
     // World-anchored puffs stay behind when the crest passes. The rarefaction
     // tugs the existing dust partway back. No reverse wall or second explosion.
     private static void wake(List<Crest> result, ClientLevel level, Vec3 origin, Vec3 eye,
-        double age, long seed, float scale) {
+        double age, long seed, float scale, BlastOverlap.Slice slice) {
         int cx = Math.floorDiv(Mth.floor(eye.x), 13), cz = Math.floorDiv(Mth.floor(eye.z), 13);
         double reach = WarheadVisualMath.nuclearReturnWaveMaximumRadius(scale);
         double front = age * WarheadVisualMath.AIR_SHOCKWAVE_SPEED_BLOCKS_PER_TICK;
         var cursor = new BlockPos.MutableBlockPos();
         for (int i = cx - 11; i <= cx + 11; i++) {
-            for (int j = cz - 11; j <= cz + 11; j++) {
+            // Use absolute grid coordinates so walking never reshuffles the wake.
+            int offset = Math.floorMod(slice.first() - i * 7 - (cz - 11), slice.stride());
+            for (int j = cz - 11 + offset; j <= cz + 11; j += slice.stride()) {
                 long hash = mix(seed ^ i * 0xA24BAED4963EE407L ^ j * 0x9FB21C651E98DF25L);
                 double x = 13 * (i + unit(hash, 1)), z = 13 * (j + unit(hash, 2));
                 double near = Math.hypot(x - eye.x, z - eye.z);
@@ -185,10 +187,10 @@ public final class GroundDustFrontRenderer {
     }
 
     private static void bowl(List<Crest> result, ClientLevel level, Vec3 origin, double age,
-        long seed, float scale) {
+        long seed, float scale, BlastOverlap.Slice slice) {
         float fade = smoothstep((float)((age - 24) / 72)) * smoothstep((float)((1980 - age) / 650));
         var cursor = new BlockPos.MutableBlockPos();
-        for (int i = 0; i < 155; i++) {
+        for (int i = slice.first(); i < 155; i += slice.stride()) {
             long hash = mix(seed + 0x632BE59BD9B4E019L * i);
             double r = (13 + scale * 13.2) * Math.sqrt(unit(hash, 1));
             double a = unit(hash, 2) * Mth.TWO_PI;

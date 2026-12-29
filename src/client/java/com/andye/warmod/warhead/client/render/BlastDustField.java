@@ -118,13 +118,13 @@ final class BlastDustField {
     // Keep angles fixed for the life of the blast. The slower second row
     // opens out behind the first and merges with the decelerating wake.
     private static void crest(List<Parcel> out, ClientLevel level, Vec3 source, Vec3 eye, long seed,
-        float front, float reach, float body, float energy, boolean nuclear, Surface ground) {
+        float front, float reach, float body, float energy, boolean nuclear, Surface ground, BlastOverlap.Slice slice) {
         float strength = leadingWeight(front, reach, body);
         if (strength < 0.01F) return;
         int count = nuclear ? 352 : 188;
         float step = Mth.TWO_PI / count;
         float phase = unit(seed, 17) * Mth.TWO_PI;
-        for (int i = 0; i < count; i++) {
+        for (int i = slice.first(); i < count; i += slice.stride()) {
             float a = phase + step * i;
             float wave = 0.5F + 0.26F * Mth.sin(11 * a) + 0.19F * Mth.cos(19 * a + phase);
             for (int row = 0; row < 2; row++) {
@@ -160,7 +160,8 @@ final class BlastDustField {
     }
 
     static List<Parcel> extract(ClientLevel level, Vec3 source, Vec3 eye, long seed,
-        double age, boolean nuclear, float scale, float yield, double reach, Vec3 wind, Quaternionf camera) {
+        double age, boolean nuclear, float scale, float yield, double reach, Vec3 wind, Quaternionf camera,
+        BlastOverlap.Slice slice, BlastView view) {
         Vector3f forward = new Vector3f(0, 0, -1).rotate(camera);
         if (wind == null || !wind.isFinite()) wind = Vec3.ZERO;
         double coupling = 0.025 / Math.max(1, wind.horizontalDistance());
@@ -171,14 +172,14 @@ final class BlastDustField {
         var result = new ArrayList<Parcel>();
         var ground = new Surface();
         if (front > 0 && front < reach) {
-            crest(result, level, source, eye, seed, front, (float)reach, body, energy, nuclear, ground);
+            crest(result, level, source, eye, seed, front, (float)reach, body, energy, nuclear, ground, slice);
         }
         // Skip rings where even the nearest patch has yet to start moving.
         double lastRing = Math.min(reach, front / PICKUP_START) / MIN_STOP_FRACTION;
         for (float ring = body * 0.9F; ring < lastRing; ring *= 1.23F) {
             long belt = mix(seed ^ Float.floatToIntBits(ring));
             float phase = unit(belt, 0);
-            for (int i = 0; i < count; i++) {
+            for (int i = slice.first(); i < count; i += slice.stride()) {
                 long h = mix(belt + 0x9E3779B97F4A7C15L * i);
                 float patch = unit(h, 1);
                 float stop = ring * (MIN_STOP_FRACTION + 0.42F * unit(h, 2));
@@ -210,6 +211,8 @@ final class BlastDustField {
                 if (!ground.sample(level, source, x, z, radius)) continue;
                 boolean wet = ground.wet;
                 float floor = ground.floor;
+                // Allow for lifted billows beyond the parent parcel.
+                if (!view.visible(x, floor, z, 8 + radius * 0.65F)) continue;
                 float behind = front - Mth.sqrt(radius * radius + floor * floor);
                 if (behind <= 0) continue;
                 opacity *= smoothstep(behind / (2 + 0.07F * radius));
@@ -270,7 +273,7 @@ final class BlastDustField {
         }
         if (age > 0 && age < (nuclear ? 312 : 116)) {
             ejecta(result, seed, (float)age, body, energy, nuclear, wind,
-                BlastEjectionProfile.create(seed, scale, nuclear));
+                BlastEjectionProfile.create(seed, scale, nuclear), slice);
         }
         return result;
     }
@@ -358,10 +361,15 @@ final class BlastDustField {
     // Time of flight scales with lift. Short, low strands land first.
     static void ejecta(List<Parcel> out, long seed, float age, float body, float energy,
         boolean nuclear, Vec3 breeze, BlastEjectionProfile pattern) {
+        ejecta(out, seed, age, body, energy, nuclear, breeze, pattern, BlastOverlap.Slice.FULL);
+    }
+
+    private static void ejecta(List<Parcel> out, long seed, float age, float body, float energy,
+        boolean nuclear, Vec3 breeze, BlastEjectionProfile pattern, BlastOverlap.Slice slice) {
         float t = age / (nuclear ? 312 : 116);
         if (t <= 0 || t >= 1) return;
         int fans = pattern.count();
-        for (int i = 0; i < fans; i++) {
+        for (int i = slice.first(); i < fans; i += slice.stride()) {
             long fan = mix(seed + 7187L * i);
             Jet jet = jet(seed, i, pattern);
             float angle = jet.angle;
@@ -459,7 +467,7 @@ final class BlastDustField {
         vertical.set(sky).mul(sy).fma(shear, horizontal);
     }
 
-    static void render(PoseStack.Pose pose, VertexConsumer buffer, List<Parcel> parcels, Quaternionf camera) {
+    static void render(PoseStack.Pose pose, VertexConsumer buffer, List<Parcel> parcels, Quaternionf camera, BlastView view) {
         Vector3f right = new Vector3f(1, 0, 0).rotate(camera);
         Vector3f up = new Vector3f(0, 1, 0).rotate(camera);
         Vector3f normal = new Vector3f(0, 0, 1).rotate(camera);
@@ -469,6 +477,7 @@ final class BlastDustField {
         horizontal.normalize();
         Vector3f sky = normal.cross(horizontal, new Vector3f());
         for (Parcel p : parcels) {
+            if (!view.visible(p.x, p.y, p.z, 1.5F * Math.max(p.width, p.height))) continue;
             float height = Mth.lerp(Math.abs(normal.y), p.height, p.width);
             Vector3f across = right, vertical = up;
             if (p.material == Material.BANK || p.material == Material.SPRAY || p.material == Material.BILLOW) {

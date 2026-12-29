@@ -7,6 +7,17 @@ import net.minecraft.util.Mth;
 
 /** Three-layer translucent atmospheric pressure shell. */
 public final class PressureWaveSphereRenderer {
+	static boolean visible(double radius, double distance, double age, float thicknessScale, float scale) {
+		if (WarheadRenderPipelines.compatibilityRendererActive() && !WarheadRenderPipelines.hasBlastMaterials()) {
+			return true;
+		}
+		// For an interior eye the smallest |N.V| is sqrt(1 - (d/r)^2).
+		// Both material paths have fully faded by 0.62. Allow for faceting.
+		double inner = WarheadRenderPipelines.hasBlastMaterials() ? radius
+			: radius - 3.2 * WarheadVisualMath.airShockwaveThickness(age, thicknessScale, scale);
+		return inner <= 1.45 * distance + 1;
+	}
+
 	private PressureWaveSphereRenderer() {
 	}
 

@@ -18,9 +18,9 @@ public final class TerrainSettledSmokeRenderer {
         final List<TerrainShockfrontSpoke> spokes, final Vec3 impactPosition,
         final double age, final float visualScale, final long visualSeed,
         final WarheadMesh.Lod lod, final boolean nuclear,
-        final Quaternionf cameraOrientation) {
+        final Quaternionf cameraOrientation, BlastOverlap.Slice slice, BlastView view) {
         if (age < 1.0) return;
-        Basis basis = Basis.from(cameraOrientation);
+        Basis basis = Basis.from(cameraOrientation, slice, view);
         if (nuclear && age >= 12.0) renderImmediateGroundShroud(pose, buffer, spokes, impactPosition,
             age, visualScale, visualSeed, lod, basis);
         if (spokes == null || spokes.isEmpty() || (nuclear && age < 12.0)) return;
@@ -75,8 +75,8 @@ public final class TerrainSettledSmokeRenderer {
             int start = Math.floorMod((int) mix(visualSeed ^ 0x5348524F55445354L),
                 spokes.size());
             boolean[] covered = new boolean[spokes.size()];
-            for (int ordinal = 0; ordinal < selectedSpokes && rendered < limit;
-                ordinal++) {
+            for (int ordinal = basis.slice.first(); ordinal < selectedSpokes && rendered < limit;
+                ordinal += basis.slice.stride()) {
                 int spokeIndex = (start
                     + (int) ((long) ordinal * spokes.size() / selectedSpokes))
                     % spokes.size();
@@ -118,8 +118,8 @@ public final class TerrainSettledSmokeRenderer {
             /* Fill only angular sectors whose terrain nodes are not ready yet.
                This bridges incremental field construction without drawing the
                old clockwise wedge or replacing ready terrain with a flat disc. */
-            for (int spokeIndex = 0; spokeIndex < covered.length && rendered < limit;
-                spokeIndex++) {
+            for (int spokeIndex = basis.slice.first(); spokeIndex < covered.length && rendered < limit;
+                spokeIndex += basis.slice.stride()) {
                 if (covered[spokeIndex]) continue;
                 int fallbackCount = Math.max(1, perSpoke / 2);
                 for (int layer = 0; layer < fallbackCount && rendered < limit; layer++) {
@@ -147,7 +147,7 @@ public final class TerrainSettledSmokeRenderer {
         /* No prepared field yet: retain a complete deterministic ground blanket. */
         int fallback = lod == WarheadMesh.Lod.NEAR ? 720
             : lod == WarheadMesh.Lod.MEDIUM ? 480 : 260;
-        for (int index = 0; index < fallback; index++) {
+        for (int index = basis.slice.first(); index < fallback; index += basis.slice.stride()) {
             long seed = mix(visualSeed ^ index * 0xD1B54A32D192ED03L);
             double radiusFromCenter = Math.sqrt(unit(seed, 0)) * outerRadius;
             double angle = unit(seed, 1) * Mth.TWO_PI;
@@ -186,8 +186,8 @@ public final class TerrainSettledSmokeRenderer {
         int start = Math.floorMod((int) mix(visualSeed
             ^ (nuclear ? 0x4E554B4553504B53L : 0x434F4E5653504B53L)),
             spokes.size());
-        for (int ordinal = 0; ordinal < selectedSpokes && rendered < limit;
-            ordinal++) {
+        for (int ordinal = basis.slice.first(); ordinal < selectedSpokes && rendered < limit;
+            ordinal += basis.slice.stride()) {
             int spokeIndex = (start
                 + (int) ((long) ordinal * spokes.size() / selectedSpokes))
                 % spokes.size();
@@ -275,11 +275,11 @@ public final class TerrainSettledSmokeRenderer {
         return rendered;
     }
 
-    private record Basis(Vector3f right, Vector3f up, Vector3f normal) {
-        private static Basis from(final Quaternionf camera) {
+    private record Basis(Vector3f right, Vector3f up, Vector3f normal, BlastOverlap.Slice slice, BlastView view) {
+        private static Basis from(final Quaternionf camera, BlastOverlap.Slice slice, BlastView view) {
             return new Basis(new Vector3f(1.0F, 0.0F, 0.0F).rotate(camera),
                 new Vector3f(0.0F, 1.0F, 0.0F).rotate(camera),
-                new Vector3f(0.0F, 0.0F, 1.0F).rotate(camera));
+                new Vector3f(0.0F, 0.0F, 1.0F).rotate(camera), slice, view);
         }
     }
 
@@ -288,6 +288,7 @@ public final class TerrainSettledSmokeRenderer {
         final float centerZ, final float radius, final float rotation,
         final int red, final int green, final int blue, final float alpha,
         final int light, final Basis basis) {
+        if (alpha < 1 / 255F || !basis.view.visible(centerX, centerY, centerZ, 1.42F * radius)) return;
         float cosine = Mth.cos(rotation);
         float sine = Mth.sin(rotation);
         vertex(pose, buffer, centerX, centerY, centerZ, -radius, -radius,

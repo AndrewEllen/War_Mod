@@ -47,8 +47,16 @@ public final class NuclearParticleCloudRenderer {
         final long seed, final WarheadMesh.Lod lod,
         final List<? extends NuclearCloudSource> sources, final Quaternionf camera,
         final Vec3 wind) {
+        renderCloud(pose, buffer, age, visualScale, profile, seed, lod, sources, camera, wind, null);
+    }
+
+    static void renderCloud(final PoseStack.Pose pose, final VertexConsumer buffer,
+        final double age, final float visualScale, final WarheadClientVisualProfile profile,
+        final long seed, final WarheadMesh.Lod lod,
+        final List<? extends NuclearCloudSource> sources, final Quaternionf camera,
+        final Vec3 wind, final BlastView view) {
         if (!valid(profile, age)) return;
-        field(seed, visualScale, sources).render(pose, buffer, age, lod, camera, profile, wind, Pass.CLOUD);
+        field(seed, visualScale, sources).render(pose, buffer, age, lod, camera, profile, wind, Pass.CLOUD, view);
     }
 
     public static void renderPlasmaCore(final PoseStack.Pose pose, final VertexConsumer buffer,
@@ -74,7 +82,7 @@ public final class NuclearParticleCloudRenderer {
         final Vec3 wind) {
         if (!valid(profile, age)) return;
         field(seed, visualScale, sources).render(pose, buffer, age, lod, camera, profile,
-            wind, hotPass ? Pass.HOT_FIRE : Pass.COOL_FIRE);
+            wind, hotPass ? Pass.HOT_FIRE : Pass.COOL_FIRE, null);
     }
 
     public static void renderSmoke(final PoseStack.Pose pose, final VertexConsumer buffer,
@@ -92,7 +100,7 @@ public final class NuclearParticleCloudRenderer {
         final Vec3 wind) {
         if (!valid(profile, age)) return;
         field(seed, visualScale, sources).render(pose, buffer, age, lod, camera, profile,
-            wind, Pass.SMOKE);
+            wind, Pass.SMOKE, null);
     }
 
     public static synchronized DebugSnapshot debugSnapshot() {
@@ -687,10 +695,13 @@ public final class NuclearParticleCloudRenderer {
                 float radialZ = z[index] * inverseRadial;
                 float tangentX = -radialZ;
                 float tangentZ = radialX;
-                float sectorPosition = (float) ((Math.atan2(radialZ, radialX) + Math.PI)
-                    * 64.0 / (Math.PI * 2.0));
-                int sector = Math.min(63, (int) sectorPosition);
-                float billow = Mth.lerp(sectorPosition - sector, billows[sector], billows[sector + 1]);
+                float billow = 0;
+                if (region[index] != REGION_FIREBALL && region[index] != REGION_BASE) {
+                    float sectorPosition = (float) ((Math.atan2(radialZ, radialX) + Math.PI)
+                        * 64.0 / (Math.PI * 2.0));
+                    int sector = Math.min(63, (int) sectorPosition);
+                    billow = Mth.lerp(sectorPosition - sector, billows[sector], billows[sector + 1]);
+                }
                 float localCapY = capY + billow * capD * 0.72F;
                 float localCapR = capR * (1.0F + billow * 0.22F);
                 long turbulenceSeed = mix(((long) particleSeed[index] << 32)
@@ -874,7 +885,7 @@ public final class NuclearParticleCloudRenderer {
         private void render(final PoseStack.Pose pose, final VertexConsumer buffer,
             final double renderedAge, final WarheadMesh.Lod lod,
             final Quaternionf camera, final WarheadClientVisualProfile profile,
-            final Vec3 wind, final Pass pass) {
+            final Vec3 wind, final Pass pass, final BlastView view) {
             ensureSimulated(renderedAge);
             int tick = Math.max(0, (int) Math.floor(renderedAge));
             prepareBuckets(tick, lod, pass != Pass.CLOUD);
@@ -1035,6 +1046,7 @@ public final class NuclearParticleCloudRenderer {
                     shading *= 1.0F + 0.30F * radiant + 0.16F * incandescent;
                     alpha = Math.min(1, alpha * (1.22F + 0.48F * radiant));
                 }
+                if (view != null && !view.visible(px, py, pz, drawRadius * 1.42F)) continue;
                 billboard(pose, buffer, px, py, pz, drawRadius, rotation[index],
                     Mth.clamp((int) ((colour >>> 16 & 255) * shading), 0, 255),
                     Mth.clamp((int) ((colour >>> 8 & 255) * shading), 0, 255),

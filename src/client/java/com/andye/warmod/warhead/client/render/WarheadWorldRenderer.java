@@ -63,6 +63,7 @@ import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.CardinalLighting;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
@@ -144,6 +145,8 @@ public final class WarheadWorldRenderer {
         List<ImpactVisualState> visibleImpacts = new ArrayList<>(snapshot.impacts());
         WarheadEffectPreview.Sample preview = WarheadEffectPreview.sample(level, gameTime, partialTick);
         if (preview != null) visibleImpacts.add(preview.state());
+        var view = new BlastView(new Matrix4f(camera.projectionMatrix).mul(camera.viewRotationMatrix));
+        var overlap = new BlastOverlap();
         for (ImpactVisualState state : visibleImpacts) {
             boolean rehearsal = preview != null && state == preview.state();
             double age = rehearsal ? preview.age()
@@ -202,6 +205,10 @@ public final class WarheadWorldRenderer {
             if (!nearWake && !visibleSphere(cameraPosition, cameraOrientation,
                 state.impactPosition(), visibleRadius)) continue;
 
+            BlastView local = view.at(state.impactPosition().subtract(cameraPosition));
+            var slice = nuclear && !rehearsal && groundEffects(state.effectProfile())
+                ? overlap.add(state.impactPosition(), age, yieldRadiusScale, state.visualSeed())
+                : BlastOverlap.Slice.FULL;
             WarheadMesh.Lod impactLod = lod(distance);
             int dustLimit = nuclear
                 ? impactLod == WarheadMesh.Lod.NEAR ? 512
@@ -212,7 +219,8 @@ public final class WarheadWorldRenderer {
             List<TerrainShockfrontNode> dustNodes = !rehearsal && groundDistance < 640.0
                 && groundEffects(state.effectProfile())
                 ? state.terrainShockfrontField().activeDustNodes(groundDistance,
-                    frontierSpokeCount(impactLod), dustLimit, gameTime)
+                    Math.max(1, frontierSpokeCount(impactLod) / slice.stride()),
+                    dustLimit / slice.stride(), gameTime)
                 : List.of();
             ClientPerformanceTelemetry.recordDustNodeSelectionNanos(
                 Math.max(0L, System.nanoTime() - dustSelectionStarted));
@@ -225,11 +233,12 @@ public final class WarheadWorldRenderer {
                 state.visualScale(), state.visualSeed(), state.payloadType(),
                 state.effectProfile(), rehearsal || ClientWarheadVisualManager.INSTANCE
                     .shouldRenderVolumetrics(state.warheadId()), state.profile(), impactLod,
-                state.terrainShockfrontField().snapshotSpokes(), dustNodes,
+                local, slice, state.terrainShockfrontField().snapshotSpokes(), dustNodes,
                 nuclear ? GroundDustFrontRenderer.cloud(level, state.impactPosition(), cameraPosition,
-                    state.visualSeed(), state.visualScale(), age, yieldRadiusScale) : List.of(),
+                    state.visualSeed(), state.visualScale(), age, yieldRadiusScale, slice) : List.of(),
                 dust ? BlastDustField.extract(level, state.impactPosition(), cameraPosition,
-                    state.visualSeed(), age, nuclear, state.visualScale(), yieldRadiusScale, reach, state.ambientWind(), cameraOrientation) : List.of(),
+                    state.visualSeed(), age, nuclear, state.visualScale(), yieldRadiusScale, reach, state.ambientWind(),
+                    cameraOrientation, slice, local) : List.of(),
                 state.ambientWind(), gameTime,
                 rawGroundDistance, groundDistance,
                 age < 180 ? state.terminalWake(distance) : List.of()));
@@ -482,7 +491,10 @@ public final class WarheadWorldRenderer {
             impact.ageTicks(), yieldRadiusScale);
         double visualAirRadius = visualGroundDistance(impact.payloadType(),
             impact.visualScale(), rawAirRadius);
-        if (rangeFade > 0.001F) {
+        // Inside the wave, the entire sphere can fall outside the
+        // grazing-angle band. In that case all fragments would be transparent.
+        if (rangeFade > 0.001F && PressureWaveSphereRenderer.visible(visualAirRadius,
+                transform.actualDistance(), impact.ageTicks(), thicknessScale, yieldRadiusScale)) {
             context.submitNodeCollector().submitCustomGeometry(poseStack,
                 WarheadRenderPipelines.PRESSURE_SHELL,
                 (pose, buffer) -> PressureWaveSphereRenderer.render(pose,
@@ -528,7 +540,7 @@ public final class WarheadWorldRenderer {
             submitCloud(context, poseStack, blastParticles, WarheadRenderPipelines.NUCLEAR_SMOKE,
                 (pose, buffer) -> BlastDustField.render(pose,
                     OpticalEnvelopeVertexConsumer.worldDepth(buffer, compression),
-                    impact.dustField(), frame.cameraOrientation()));
+                    impact.dustField(), frame.cameraOrientation(), impact.view()));
         }
         if (renderCloud || impact.payloadType() == WarheadPayloadType.NUCLEAR) {
             submitCloud(context, poseStack, blastParticles,
@@ -538,7 +550,7 @@ public final class WarheadWorldRenderer {
                     impact.shockfrontSpokes(), impact.position(), impact.ageTicks(),
                     impact.visualScale(), impact.visualSeed(), impact.lod(),
                     impact.payloadType() == WarheadPayloadType.NUCLEAR,
-                    frame.cameraOrientation()));
+                    frame.cameraOrientation(), impact.slice(), impact.view()));
         }
 
         if (impact.payloadType() == WarheadPayloadType.NUCLEAR) {
@@ -553,16 +565,16 @@ public final class WarheadWorldRenderer {
                         NuclearParticleCloudRenderer.renderCloud(pose, buffer,
                             cloud.ageTicks(), cloud.visualScale(), cloud.profile(),
                             cloud.visualSeed(), impact.lod(), cloud.sources(),
-                            frame.cameraOrientation(), cloud.ambientWind());
+                            frame.cameraOrientation(), cloud.ambientWind(), impact.view());
                         NuclearCentralColumnRenderer.renderFire(pose, buffer,
                             cloud.ageTicks(), cloud.visualScale(), cloud.visualSeed(),
-                            impact.lod(), true, frame.cameraOrientation());
+                            impact.lod(), true, frame.cameraOrientation(), impact.view());
                         NuclearCentralColumnRenderer.renderFire(pose, buffer,
                             cloud.ageTicks(), cloud.visualScale(), cloud.visualSeed(),
-                            impact.lod(), false, frame.cameraOrientation());
+                            impact.lod(), false, frame.cameraOrientation(), impact.view());
                         NuclearCentralColumnRenderer.renderSmoke(pose, buffer,
                             cloud.ageTicks(), cloud.visualScale(), cloud.visualSeed(),
-                            impact.lod(), frame.cameraOrientation());
+                            impact.lod(), frame.cameraOrientation(), impact.view());
                     });
             }
             if (impact.ageTicks() < WarheadVisualMath.FLASH_TICKS && (renderCloud || cloud.sources().size() == 1)) {
@@ -1071,7 +1083,7 @@ public final class WarheadWorldRenderer {
         float visualScale, long visualSeed, WarheadPayloadType payloadType,
         WarheadEffectProfile effectProfile, boolean renderVolumetrics,
         WarheadClientVisualProfile profile, WarheadMesh.Lod lod,
-        List<TerrainShockfrontSpoke> shockfrontSpokes,
+        BlastView view, BlastOverlap.Slice slice, List<TerrainShockfrontSpoke> shockfrontSpokes,
         List<TerrainShockfrontNode> dustNodes, List<GroundDustFrontRenderer.Crest> crest,
         List<BlastDustField.Parcel> dustField, Vec3 ambientWind, long gameTime,
         double rawGroundDistance, double groundDistance, List<IcbmTrailSample> wake) { }
