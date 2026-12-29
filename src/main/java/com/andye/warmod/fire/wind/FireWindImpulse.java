@@ -31,9 +31,15 @@ public record FireWindImpulse(Vec3 center, double radius, double strength,
 
     public Vec3 sample(final Vec3 position, final double now) {
         if (position == null || !position.isFinite()) return Vec3.ZERO;
-        Vec3 delta = position.subtract(center);
-        double distance = delta.length();
-        if (distance < 0.05 || distance >= radius) return Vec3.ZERO;
+        double factor = radialFactor(position.distanceToSqr(center), now);
+        return factor == 0 ? Vec3.ZERO : position.subtract(center).scale(factor);
+    }
+
+    /** Signed multiplier for the offset from the centre. Allows accumulating
+     * multiple fronts into one wind vector without allocating per impulse. */
+    public double radialFactor(double distanceSquared, double now) {
+        if (distanceSquared < 0.05 * 0.05 || distanceSquared >= radius * radius) return 0;
+        double distance = Math.sqrt(distanceSquared);
         double elapsed = now - startTick;
         double shockSpeed = shockSpeed();
         double travelTicks = radius / shockSpeed;
@@ -43,9 +49,9 @@ public record FireWindImpulse(Vec3 center, double radius, double strength,
         double returnStart = Math.max(travelTicks + pulseWidth, durationTicks * 0.62);
         double returnAge = elapsed - returnStart - (radius - distance) / shockSpeed;
         if (nuclear) temporal -= pulse(returnAge, pulseWidth * 1.18) * 0.56;
-        if (Math.abs(temporal) < 1.0E-5) return Vec3.ZERO;
+        if (Math.abs(temporal) < 1.0E-5) return 0;
         double falloff = 0.35 + 0.65 * (1.0 - distance / radius);
-        return delta.scale(1.0 / distance).scale(strength * temporal * falloff);
+        return strength * temporal * falloff / distance;
     }
 
     private double pulseWidth() {

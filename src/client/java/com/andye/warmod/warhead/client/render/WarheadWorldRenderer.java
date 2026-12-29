@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead.client.render;
 
+import com.andye.warmod.fire.client.ClientFireLighting;
 import com.andye.warmod.warhead.client.WarheadVisualTiming;
 import com.andye.warmod.warhead.client.BlastGust;
 import com.andye.warmod.warhead.client.FalloutDrift;
@@ -146,6 +147,14 @@ public final class WarheadWorldRenderer {
         WarheadEffectPreview.Sample preview = WarheadEffectPreview.sample(level, gameTime, partialTick);
         if (preview != null) visibleImpacts.add(preview.state());
         var view = new BlastView(new Matrix4f(camera.projectionMatrix).mul(camera.viewRotationMatrix));
+        var heat = new GroundRippleRenderer.Heat[GroundRippleRenderer.MAX_HEAT];
+        boolean air = camera.fogType == net.minecraft.world.level.material.FogType.NONE;
+        if (air) for (var fire : ClientFireLighting.heatSources(level)) {
+            float strength = fire.emission() / 15.0F;
+            Vec3 center = Vec3.atCenterOf(fire.position()).add(0, 1.45 * strength, 0);
+            GroundRippleRenderer.collectHeat(heat, view, center.subtract(cameraPosition),
+                1.24F * strength, strength * 0.65F, (float)((gameTime % 65536 + partialTick) * 0.11));
+        }
         var overlap = new BlastOverlap();
         for (ImpactVisualState state : visibleImpacts) {
             boolean rehearsal = preview != null && state == preview.state();
@@ -176,8 +185,11 @@ public final class WarheadWorldRenderer {
                 state.visualScale(), rawGroundDistance);
             boolean nuclear = state.payloadType() == WarheadPayloadType.NUCLEAR;
             double reach = WarheadVisualMath.airReach(nuclear, state.visualScale());
-            if (groundEffects(state.effectProfile()) && camera.fogType == net.minecraft.world.level.material.FogType.NONE
-                    && distance < reach + BlastWaterSurface.SIZE) {
+            if (air && groundEffects(state.effectProfile())) {
+                GroundRippleRenderer.blastHeat(heat, view, state.impactPosition().subtract(cameraPosition),
+                    age, nuclear, state.visualScale());
+            }
+            if (groundEffects(state.effectProfile()) && air && distance < reach + BlastWaterSurface.SIZE) {
                 var pulse = BlastWaterSurface.pulse(state.impactPosition().subtract(cameraPosition),
                     age, yieldRadiusScale, reach, nuclear);
                 if (pulse != null && (water == null || pulse.strength() > water.strength())) water = pulse;
@@ -251,7 +263,7 @@ public final class WarheadWorldRenderer {
         GroundRippleRenderer.setFront(waves, water,
             water == null && !GroundRippleRenderer.needsSceneLight()
                 ? null : BlastWaterSurface.sample(level, cameraPosition, gameTime),
-            HAZE.sample(level, cameraPosition, gameTime + partialTick, camera.fogType));
+            HAZE.sample(level, cameraPosition, gameTime + partialTick, camera.fogType), heat);
         /* Authoritative CPU fields remain warm even while verified GPU layers
            are selected, so a backend failure or runtime switch can recover on
            the next extraction frame without requiring another detonation. */
@@ -562,19 +574,23 @@ public final class WarheadWorldRenderer {
                     WarheadRenderPipelines.NUCLEAR_SMOKE,
                     (pose, buffer) -> {
                         buffer = OpticalEnvelopeVertexConsumer.worldDepth(buffer, compression);
-                        NuclearParticleCloudRenderer.renderCloud(pose, buffer,
-                            cloud.ageTicks(), cloud.visualScale(), cloud.profile(),
-                            cloud.visualSeed(), impact.lod(), cloud.sources(),
-                            frame.cameraOrientation(), cloud.ambientWind(), impact.view());
-                        NuclearCentralColumnRenderer.renderFire(pose, buffer,
-                            cloud.ageTicks(), cloud.visualScale(), cloud.visualSeed(),
-                            impact.lod(), true, frame.cameraOrientation(), impact.view());
-                        NuclearCentralColumnRenderer.renderFire(pose, buffer,
-                            cloud.ageTicks(), cloud.visualScale(), cloud.visualSeed(),
-                            impact.lod(), false, frame.cameraOrientation(), impact.view());
-                        NuclearCentralColumnRenderer.renderSmoke(pose, buffer,
-                            cloud.ageTicks(), cloud.visualScale(), cloud.visualSeed(),
-                            impact.lod(), frame.cameraOrientation(), impact.view());
+                        try (CloudBatch batch = CloudBatch.begin(impact.view(), frame.cameraOrientation(),
+                                frame.cameraPosition().y, compression)) {
+                            NuclearParticleCloudRenderer.renderCloud(pose, buffer,
+                                cloud.ageTicks(), cloud.visualScale(), cloud.profile(),
+                                cloud.visualSeed(), impact.lod(), cloud.sources(),
+                                frame.cameraOrientation(), cloud.ambientWind(), impact.view(), batch);
+                            NuclearCentralColumnRenderer.renderFire(pose, buffer,
+                                cloud.ageTicks(), cloud.visualScale(), cloud.visualSeed(),
+                                impact.lod(), true, frame.cameraOrientation(), impact.view(), batch);
+                            NuclearCentralColumnRenderer.renderFire(pose, buffer,
+                                cloud.ageTicks(), cloud.visualScale(), cloud.visualSeed(),
+                                impact.lod(), false, frame.cameraOrientation(), impact.view(), batch);
+                            NuclearCentralColumnRenderer.renderSmoke(pose, buffer,
+                                cloud.ageTicks(), cloud.visualScale(), cloud.visualSeed(),
+                                impact.lod(), frame.cameraOrientation(), impact.view(), batch);
+                            if (batch != null) batch.finish(pose, buffer);
+                        }
                     });
             }
             if (impact.ageTicks() < WarheadVisualMath.FLASH_TICKS && (renderCloud || cloud.sources().size() == 1)) {

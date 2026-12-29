@@ -354,10 +354,21 @@ public final class ClientFireVisualManager {
         final double gameTime) {
         Vec3 result = baseWind == null ? Vec3.ZERO : baseWind;
         if (position == null || !position.isFinite()) return result;
-        for (FireWindImpulse impulse : windImpulses)
-            result = result.add(impulse.sample(position, gameTime));
-        double length = result.length();
-        return length > 2.5 ? result.scale(2.5 / length) : result;
+        double x = result.x, y = result.y, z = result.z;
+        for (FireWindImpulse impulse : windImpulses) {
+            Vec3 origin = impulse.center();
+            double scale = impulse.radialFactor(position.distanceToSqr(origin), gameTime);
+            if (scale == 0) continue;
+            x += (position.x - origin.x) * scale;
+            y += (position.y - origin.y) * scale;
+            z += (position.z - origin.z) * scale;
+        }
+        double squared = x * x + y * y + z * z;
+        if (squared > 6.25) {
+            double scale = 2.5 / Math.sqrt(squared);
+            return new Vec3(x * scale, y * scale, z * scale);
+        }
+        return x == result.x && y == result.y && z == result.z ? result : new Vec3(x, y, z);
     }
 
     public synchronized int lodLevel(final ClientLevel level, final FireVisualCell cell,

@@ -17,6 +17,8 @@ import org.spongepowered.asm.mixin.injection.ModifyArg;
 @Mixin(targets = "net.irisshaders.iris.shaderpack.ShaderPack", remap = false)
 public abstract class IrisShaderPackMixin implements BlastShaderPack {
     @Unique private boolean warMod$materials;
+    @Unique private float warMod$floor;
+    @Override public float warMod$cloudFloor() { return warMod$floor; }
     @Unique private IrisBlastBridge.Result warMod$programs;
 
     @Override
@@ -42,6 +44,7 @@ public abstract class IrisShaderPackMixin implements BlastShaderPack {
         var result = warMod$programs;
         warMod$programs = null;
         warMod$materials = true;
+        warMod$floor = result.cloudFloor();
         return result.graph();
     }
 }

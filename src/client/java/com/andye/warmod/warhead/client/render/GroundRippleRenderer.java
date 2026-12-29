@@ -1,6 +1,7 @@
 package com.andye.warmod.warhead.client.render;
 
 import com.andye.warmod.WarMod;
+import com.andye.warmod.warhead.NuclearCloudDynamics;
 import com.mojang.blaze3d.GpuFormat;
 import com.mojang.blaze3d.buffers.GpuBuffer;
 import com.mojang.blaze3d.textures.GpuTexture;
@@ -45,8 +46,41 @@ public final class GroundRippleRenderer {
         }
     }
 
-    private record Front(Wave[] waves, BlastWaterSurface.Pulse water, BlastWaterSurface.Patch patch, Vector4f light, float haze) {}
-    private static final int BYTES = 2 * 64 + (MAX_FRONTS * 2 + 5) * 16;
+    static final int MAX_HEAT = 2;
+    record Heat(Vec3 center, float radius, float strength, float time, float score) {}
+
+    static void blastHeat(Heat[] output, BlastView view, Vec3 offset, double age,
+            boolean nuclear, float scale) {
+        float intensity = BlastRadiance.intensity(age, nuclear);
+        if (intensity < 0.01F) return;
+        float radius = nuclear ? NuclearCloudDynamics.bodyRadius(age, scale)
+            : (2 + 15 * scale) * (float)-Math.expm1(-age / 5);
+        double lift = nuclear ? NuclearCloudDynamics.capHeight(age, scale) : radius * 0.58;
+        collectHeat(output, view, offset.add(0, lift + radius * 0.92, 0),
+            radius * 1.18F, intensity, (float)age * 0.052F);
+    }
+
+    static void collectHeat(Heat[] output, BlastView view, Vec3 center, float radius,
+            float strength, float time) {
+        if (!(radius > 0.15F && strength > 0) || !view.visible((float)center.x,
+                (float)center.y, (float)center.z, radius)) return;
+        // Fade out inside the source, where there's no backdrop to distort.
+        float distance = (float)center.length();
+        float size = radius / Math.max(0.01F, distance);
+        strength *= Math.clamp((1 - size) * 3, 0, 1) * Math.clamp((size - 0.009F) * 36, 0, 1);
+        if (strength < 0.01F) return;
+        float score = strength * Math.min(size, 0.25F);
+        for (int i = 0; i < output.length; i++) {
+            if (output[i] != null && output[i].score >= score) continue;
+            System.arraycopy(output, i, output, i + 1, output.length - i - 1);
+            output[i] = new Heat(center, radius, strength, time, score);
+            return;
+        }
+    }
+
+    private record Front(Wave[] waves, BlastWaterSurface.Pulse water, BlastWaterSurface.Patch patch,
+            Vector4f light, float haze, Heat[] heat) {}
+    private static final int BYTES = 2 * 64 + (MAX_FRONTS * 2 + 5 + MAX_HEAT * 2) * 16;
     private static GpuTexture waterMap;
     private static GpuTextureView waterView;
     private static BlastWaterSurface.Patch uploaded;
@@ -66,10 +100,11 @@ public final class GroundRippleRenderer {
         return WarheadRenderPipelines.portable() && BlastSkyLight.snapshot().w > 0.001F;
     }
 
-    static void setFront(Wave[] waves, BlastWaterSurface.Pulse water, BlastWaterSurface.Patch patch, float haze) {
+    static void setFront(Wave[] waves, BlastWaterSurface.Pulse water, BlastWaterSurface.Patch patch,
+            float haze, Heat[] heat) {
         Vector4f light = needsSceneLight() ? BlastSkyLight.snapshot() : null;
-        front = waves[0] == null && patch == null && light == null && haze <= 0
-            ? null : new Front(waves, water, patch, light, haze);
+        front = waves[0] == null && patch == null && light == null && haze <= 0 && heat[0] == null
+            ? null : new Front(waves, water, patch, light, haze, heat);
     }
 
     public static void render(GameRenderer renderer) {
@@ -82,7 +117,7 @@ public final class GroundRippleRenderer {
         var camera = renderer.gameRenderState().levelRenderState.cameraRenderState;
         // A shell can refract sky and distant terrain beyond depthFar.
         // An observer inside it can only see the terrain ripple.
-        boolean visible = wave.haze > 0 || wave.patch != null || wave.light != null;
+        boolean visible = wave.heat[0] != null || wave.haze > 0 || wave.patch != null || wave.light != null;
         for (Wave w : wave.waves) {
             if (w == null) break;
             double range = w.source.length();
@@ -172,6 +207,15 @@ public final class GroundRippleRenderer {
                     bytes.putLong(0).putLong(0);
                 }
                 bytes.putFloat(wave.haze).putFloat(0).putLong(0);
+                for (Heat heat : wave.heat) {
+                    if (heat == null) {
+                        bytes.putLong(0).putLong(0).putLong(0).putLong(0);
+                        continue;
+                    }
+                    bytes.putFloat((float)heat.center.x).putFloat((float)heat.center.y)
+                        .putFloat((float)heat.center.z).putFloat(heat.radius);
+                    bytes.putFloat(heat.strength).putFloat(heat.time).putLong(0);
+                }
                 commands.writeToBuffer(parameters.slice(), bytes.flip());
             }
             commands.copyTextureToTexture(color, scene.getColorTexture(), 0, 0, 0, 0, 0, main.width, main.height);

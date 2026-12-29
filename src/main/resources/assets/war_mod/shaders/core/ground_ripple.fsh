@@ -7,6 +7,10 @@ struct Wave {
     vec4 front;
     vec4 flex; // height, width, optical strength, reserved
 };
+struct Heat {
+    vec4 center;
+    vec4 parameters; // strength, phase, reserved
+};
 layout(std140) uniform WaveInfo {
     mat4 clip;
     mat4 inverseClip;
@@ -16,6 +20,7 @@ layout(std140) uniform WaveInfo {
     vec4 pulse; // signed pressure speed, reach, amplitude, settling duration
     vec4 blastLight; // camera-relative world position and strength for other packs
     vec4 wasteland; // x = inside the fallout biome, blended at the border
+    Heat sources[2];
 };
 in vec2 texCoord;
 out vec4 fragColor;
@@ -118,6 +123,27 @@ vec2 refractRim(vec3 ray, float distanceToScene, vec4 front, float strength) {
          * (0.0048 * strength * behind * falloff * (crest - 0.58 * trough));
 }
 
+// Follow the rising hot air in world space. Test depth before evaluating the
+// turbulence so a wall in front of the plume stays sharp.
+vec2 heatShift(vec3 ray, float sceneRange, Heat heat) {
+    float along = dot(ray, heat.center.xyz);
+    float radius = heat.center.w;
+    if (along <= 0.0 || sceneRange < along - radius) return vec2(0);
+    vec3 local = (along * ray - heat.center.xyz) / radius;
+    float r2 = dot(local, local);
+    if (r2 >= 1.0) return vec2(0);
+    float behind = smoothstep(along - 0.16 * radius, along + 0.12 * radius, sceneRange);
+    float t = heat.parameters.y;
+    vec2 p = vec2(local.x * 0.87 + local.z * 0.51, local.y);
+    float curl = sin(dot(local.xz, vec2(9.2, -12.3)) + 7.0 * p.y - t * 1.7);
+    float rise = p.y * 33.0 - 5.6 * t + 2.4 * curl;
+    vec2 bend = vec2(sin(rise + 15.0 * p.x), cos(rise * 0.61 - 10.0 * p.x));
+    bend += 0.46 * vec2(cos(rise * 1.86 + curl), sin(rise * 1.34 + 18.0 * p.x));
+    float pixels = min(3.1, 0.027 * radius * float(textureSize(WorldColor, 0).y) / along);
+    return bend * (pixels * heat.parameters.x * behind * (1.0 - r2) * (1.0 - r2))
+        / vec2(textureSize(WorldColor, 0));
+}
+
 void main() {
     float rawDepth = texture(WorldDepth, texCoord).r;
     bool sky = rawDepth <= 0.000001;
@@ -135,6 +161,10 @@ void main() {
     vec3 direction = normalize(pos);
     float range = sky ? 1e8 : length(pos);
     vec2 shift = vec2(0);
+    for (int i = 0; i < 2; ++i) {
+        if (sources[i].center.w <= 0.0) break;
+        shift += heatShift(direction, range, sources[i]);
+    }
     float bend = 0.0, light = 0.0;
     for (int i = 0; i < 4; ++i) {
         vec4 front = waves[i].front, flex = waves[i].flex;

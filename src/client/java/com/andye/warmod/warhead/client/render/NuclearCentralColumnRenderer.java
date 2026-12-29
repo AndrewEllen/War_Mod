@@ -15,7 +15,7 @@ public final class NuclearCentralColumnRenderer {
     public static void renderFire(final PoseStack.Pose pose,
         final VertexConsumer buffer, final double age, final float visualScale,
         final long seed, final WarheadMesh.Lod lod, final boolean hotPass,
-        final Quaternionf camera, BlastView view) {
+        final Quaternionf camera, BlastView view, CloudBatch batch) {
         if (age < 0.0 || age >= 430) return;
         float scale = Mth.clamp(visualScale, 1.4F, 4.2F);
         float budget = densityMultiplier() * (WarheadRenderPipelines.compatibilityRendererActive() ? 0.73F : 1);
@@ -32,7 +32,7 @@ public final class NuclearCentralColumnRenderer {
         float coverageScale = columnCoverage(1_550.0F * budget, count, columnHeight);
         float columnRadius = (4.0F + 2.25F * scale) * 2.62F;
         COLUMN_FLOW.update(age, scale, seed);
-        Basis basis = Basis.from(camera, view);
+        Basis basis = Basis.from(camera, view, batch);
 
         for (int index = 0; index < count; index++) {
             long random = mix(seed ^ 0x4E55434C45415246L
@@ -246,7 +246,7 @@ public final class NuclearCentralColumnRenderer {
     public static void renderSmoke(final PoseStack.Pose pose,
         final VertexConsumer buffer, final double age, final float visualScale,
         final long seed, final WarheadMesh.Lod lod,
-        final Quaternionf camera, BlastView view) {
+        final Quaternionf camera, BlastView view, CloudBatch batch) {
         if (age < 0.0 || age >= 5_200.0) return;
         float scale = Mth.clamp(visualScale, 1.4F, 4.2F);
         float budget = densityMultiplier() * (WarheadRenderPipelines.compatibilityRendererActive() ? 0.73F : 1);
@@ -268,7 +268,7 @@ public final class NuclearCentralColumnRenderer {
         float systemFade = age < 2_600.0 ? 1.0F
             : smoothstep(Mth.clamp((float) ((5_200.0 - age) / 2_600.0),
                 0.0F, 1.0F));
-        Basis basis = Basis.from(camera, view);
+        Basis basis = Basis.from(camera, view, batch);
 
         for (int index = 0; index < count; index++) {
             long random = mix(seed ^ 0x4E55434C534D4B36L
@@ -376,7 +376,7 @@ public final class NuclearCentralColumnRenderer {
         float open = 1 - (float)Math.exp(-t / 76);
         float width = (capRadius * 1.43F + scale * 12) * open;
         float aspect = 0.29F + 0.66F * Math.abs(basis.normal.y);
-        Basis flat = new Basis(basis.right, new Vector3f(basis.up).mul(aspect), basis.normal, basis.view);
+        Basis flat = new Basis(basis.right, new Vector3f(basis.up).mul(aspect), basis.normal, basis.view, null);
         for (int i = 0; i < 96; i++) {
             float angle = i * Mth.TWO_PI / 96;
             float lobe = NuclearCloudDynamics.billow(angle, age, seed);
@@ -411,7 +411,7 @@ public final class NuclearCentralColumnRenderer {
         float capY = packedCapCenterY(age, scale);
         renderVapourSkirt(pose, buffer, age, scale, seed, basis, capY, capRadius, capDepth);
         Basis flat = new Basis(basis.right, new Vector3f(basis.up).mul(
-            0.40F + 0.60F * Math.abs(basis.normal.y)), basis.normal, basis.view);
+            0.40F + 0.60F * Math.abs(basis.normal.y)), basis.normal, basis.view, null);
         // Condensation rides the lifted crown, after the dense vertical
         // column has cleared the ground. The initial pressure front owns the sky.
         for (int ring = 0; ring < 2; ring++) {
@@ -520,11 +520,11 @@ public final class NuclearCentralColumnRenderer {
 
     private record Colour(int red, int green, int blue) { }
 
-    private record Basis(Vector3f right, Vector3f up, Vector3f normal, BlastView view) {
-        private static Basis from(final Quaternionf camera, BlastView view) {
+    private record Basis(Vector3f right, Vector3f up, Vector3f normal, BlastView view, CloudBatch batch) {
+        private static Basis from(final Quaternionf camera, BlastView view, CloudBatch batch) {
             return new Basis(new Vector3f(1.0F, 0.0F, 0.0F).rotate(camera),
                 new Vector3f(0.0F, 1.0F, 0.0F).rotate(camera),
-                new Vector3f(0.0F, 0.0F, 1.0F).rotate(camera), view);
+                new Vector3f(0.0F, 0.0F, 1.0F).rotate(camera), view, batch);
         }
     }
 
@@ -534,35 +534,10 @@ public final class NuclearCentralColumnRenderer {
         final int red, final int green, final int blue, final float alpha,
         final int light, final Basis basis) {
         if (alpha < 1 / 255F || !basis.view.visible(centerX, centerY, centerZ, 1.42F * radius)) return;
-        float cosine = Mth.cos(rotation);
-        float sine = Mth.sin(rotation);
-        vertex(pose, buffer, centerX, centerY, centerZ, -radius, -radius,
-            cosine, sine, 0.0F, 1.0F, red, green, blue, alpha, light, basis);
-        vertex(pose, buffer, centerX, centerY, centerZ, radius, -radius,
-            cosine, sine, 1.0F, 1.0F, red, green, blue, alpha, light, basis);
-        vertex(pose, buffer, centerX, centerY, centerZ, radius, radius,
-            cosine, sine, 1.0F, 0.0F, red, green, blue, alpha, light, basis);
-        vertex(pose, buffer, centerX, centerY, centerZ, -radius, radius,
-            cosine, sine, 0.0F, 0.0F, red, green, blue, alpha, light, basis);
-    }
-
-    private static void vertex(final PoseStack.Pose pose,
-        final VertexConsumer buffer, final float centerX, final float centerY,
-        final float centerZ, final float localX, final float localY,
-        final float cosine, final float sine, final float u, final float v,
-        final int red, final int green, final int blue, final float alpha,
-        final int light, final Basis basis) {
-        float rotatedX = localX * cosine - localY * sine;
-        float rotatedY = localX * sine + localY * cosine;
-        float offsetX = basis.right.x * rotatedX + basis.up.x * rotatedY;
-        float offsetY = basis.right.y * rotatedX + basis.up.y * rotatedY;
-        float offsetZ = basis.right.z * rotatedX + basis.up.z * rotatedY;
-        buffer.addVertex(pose, centerX + offsetX, centerY + offsetY,
-                centerZ + offsetZ)
-            .setColor(red, green, blue,
-                Mth.clamp((int) (alpha * 255.0F), 0, 255))
-            .setUv(WarheadRenderPipelines.blastU(u, 2), v).setOverlay(0x000A0000).setLight(light)
-            .setNormal(pose, basis.normal.x, basis.normal.y, basis.normal.z);
+        if (basis.batch != null && basis.batch.add(centerX, centerY, centerZ, radius, rotation,
+                red, green, blue, alpha, light)) return;
+        CloudBatch.emit(pose, buffer, centerX, centerY, centerZ, radius, rotation,
+            CloudBatch.pack(red, green, blue, alpha), light, basis.right, basis.up, basis.normal);
     }
 
     private static float smoothstep(final float value) {

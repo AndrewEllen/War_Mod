@@ -45,6 +45,37 @@ final class BlastShaderPrograms {
         return null;
     }
 
+    /** Only a verified, option-resolved Photon cloud deck gives us a bound on
+     * the nearest sky occluder. Leave other profiles entirely on the GPU. */
+    static float cloudFloor(String profile, List<String> settings) {
+        if (!"Photon".equals(profile) || settings == null) return 0;
+        boolean blocks = false, second = false;
+        float low = 0, high = 0;
+        for (String line : settings) {
+            String option = line.strip();
+            if (!option.startsWith("#define BLOCKY_CLOUDS")) continue;
+            String[] words = option.split("\\s+");
+            switch (words[1]) {
+                case "BLOCKY_CLOUDS" -> blocks = true;
+                case "BLOCKY_CLOUDS_LAYER_2" -> second = true;
+                case "BLOCKY_CLOUDS_ALTITUDE" -> low = altitude(words);
+                case "BLOCKY_CLOUDS_ALTITUDE_2" -> high = altitude(words);
+                default -> { }
+            }
+        }
+        return !blocks ? 0 : second ? Math.min(low, high) : low;
+    }
+
+    private static float altitude(String[] words) {
+        if (words.length < 3) return 0;
+        try {
+            float y = Float.parseFloat(words[2]);
+            return y >= 64 && y <= 320 ? y : 0;
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
     private boolean has(String name, String token) {
         var lines = sources.get(name);
         return lines != null && lines.stream().anyMatch(s -> s.contains(token));

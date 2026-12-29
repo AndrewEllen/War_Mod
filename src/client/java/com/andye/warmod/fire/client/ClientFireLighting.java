@@ -111,6 +111,11 @@ public final class ClientFireLighting {
             .lightOnInColumn(SectionPos.getZeroNode(SectionPos.blockToSection(node))) ? emission : 0;
     }
 
+    /** Immutable, already clustered emitters. Do not rescan burning blocks per frame. */
+    public static List<Source> heatSources(ClientLevel level) {
+        return enabled && activeLevel == level ? sources : List.of();
+    }
+
     public static Stats stats() {
         return new Stats(enabled, emissions.size(), candidateCount, changes, totalChanges, selectionMillis);
     }

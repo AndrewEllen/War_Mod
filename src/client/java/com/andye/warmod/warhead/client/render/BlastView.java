@@ -10,8 +10,12 @@ import org.joml.Vector4f;
  */
 final class BlastView {
     private final Vector4f left, right, top, bottom;
+    final Matrix4f clip;
+    final Vec3 origin;
 
     BlastView(Matrix4f clip) {
+        this.clip = clip;
+        origin = Vec3.ZERO;
         left = clip.frustumPlane(Matrix4f.PLANE_NX, new Vector4f());
         right = clip.frustumPlane(Matrix4f.PLANE_PX, new Vector4f());
         top = clip.frustumPlane(Matrix4f.PLANE_PY, new Vector4f());
@@ -19,6 +23,8 @@ final class BlastView {
     }
 
     private BlastView(BlastView parent, Vec3 offset) {
+        clip = parent.clip;
+        origin = parent.origin.add(offset);
         left = translated(parent.left, offset);
         right = translated(parent.right, offset);
         top = translated(parent.top, offset);

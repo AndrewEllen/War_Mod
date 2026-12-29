@@ -11,6 +11,20 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 final class BlastShaderProgramsTest {
+    @Test
+    void opacityCullingRequiresKnownActiveCloudHeights() {
+        var settings = List.of("#define BLOCKY_CLOUDS", "#define BLOCKY_CLOUDS_ALTITUDE 318 // option",
+            "#define BLOCKY_CLOUDS_LAYER_2", "#define BLOCKY_CLOUDS_ALTITUDE_2 130");
+        assertEquals(130F, BlastShaderPrograms.cloudFloor("Photon", settings));
+        assertEquals(318F, BlastShaderPrograms.cloudFloor("Photon", settings.subList(0, 2)));
+        assertEquals(0F, BlastShaderPrograms.cloudFloor("Photon", settings.subList(0, 3)));
+        assertEquals(0F, BlastShaderPrograms.cloudFloor("Complementary", settings));
+        assertEquals(0F, BlastShaderPrograms.cloudFloor("Photon", List.of(
+            "#define BLOCKY_CLOUDS", "#define BLOCKY_CLOUDS_ALTITUDE NaN")));
+        assertEquals(0F, BlastShaderPrograms.cloudFloor("Photon", List.of(
+            "//#define BLOCKY_CLOUDS", "#define BLOCKY_CLOUDS_ALTITUDE 318")));
+    }
+
     private static final String PHOTON = "/program/gbuffers_all_translucent.fsh";
     private static final String TITLE = "// Photon Shader by SixthSurge";
     private static final String ENTITY = "/program/gbuffers_entities.glsl";

@@ -22,12 +22,19 @@ public final class IrisShaderState {
     private static Method shaderPackInUse;
     private static Method currentPack;
 
+    private static float cloudFloor;
+
+    static float cloudFloor() { return cloudFloor; }
+
     static boolean hasBlastMaterials() {
+        cloudFloor = 0;
         if (currentPack == null) return false;
         try {
-            return currentPack.invoke(null) instanceof Optional<?> pack
-                && pack.orElse(null) instanceof BlastShaderPack materials
-                && materials.warMod$hasBlastMaterials();
+            if (!(currentPack.invoke(null) instanceof Optional<?> pack)
+                || !(pack.orElse(null) instanceof BlastShaderPack materials)
+                || !materials.warMod$hasBlastMaterials()) return false;
+            cloudFloor = materials.warMod$cloudFloor();
+            return true;
         } catch (ReflectiveOperationException | LinkageError ex) {
             currentPack = null;
             return false;
