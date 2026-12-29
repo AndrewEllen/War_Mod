@@ -83,6 +83,44 @@ final class ClientFireWindHistoryTest {
     }
 
     @Test
+    void networkRampMatchesFullHistoryThroughOverlappingAndSameTickUpdates() {
+        var base = new ClientFireVisualManager.BaseWind(0, Vec3.ZERO);
+        var history = ClientFireVisualManager.WindHistory.initial(0, Vec3.ZERO);
+        for (int i = 0; i < 400; i++) {
+            if (i % 3 == 0 && i < 320) {
+                Vec3 target = new Vec3(Math.sin(i), 0, Math.cos(i));
+                history.retarget(i, target);
+                base.retarget(i, target);
+                if (i % 12 == 0) {
+                    history.retarget(i, Vec3.ZERO);
+                    base.retarget(i, Vec3.ZERO);
+                }
+            }
+            assertEquals(0, history.windAt(i).distanceTo(base.windAt(i)), EPSILON);
+        }
+    }
+
+    @Test
+    void gustsAfterSteadyWindPreserveTheIntegratedPathAcrossGrowthAndWrap() {
+        Vec3 start = new Vec3(0.16, -0.17, 0.33);
+        var history = ClientFireVisualManager.WindHistory.initial(0, start);
+        Vec3[] v = new Vec3[1101];
+        v[0] = start;
+        for (int tick = 0; tick < 1100; tick++) {
+            v[tick + 1] = tick < 400 || tick % 67 < 27 ? start :
+                new Vec3(Math.sin(tick * 0.08), -0.1, Math.cos(tick * 0.1));
+            history.sample(tick, v[tick + 1]);
+            if (tick < 192) continue;
+            Vec3 travel = Vec3.ZERO;
+            for (int i = tick - 191; i <= tick; i++) {
+                travel = travel.add(v[i].add(v[i + 1]).scale(0.5));
+                assertEquals(0, history.windAt(i + 0.25).distanceTo(v[i].lerp(v[i + 1], 0.25)), EPSILON);
+            }
+            assertEquals(0, history.displacement(tick - 191, tick + 1).distanceTo(travel), EPSILON);
+        }
+    }
+
+    @Test
     void visualClockContinuesAcrossAWorldTimeRollback() {
         ClientFireVisualManager.VisualClock clock = new ClientFireVisualManager.VisualClock();
         clock.reset(512L);

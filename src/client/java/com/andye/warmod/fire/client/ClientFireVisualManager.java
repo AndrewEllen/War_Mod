@@ -282,19 +282,10 @@ public final class ClientFireVisualManager {
             }
             lodLevels.keySet().removeIf(key -> !active.contains(key));
         }
-        for (Map.Entry<FireVisualBand, LinkedHashMap<Long, CellVisual>> entry : cells.entrySet()) {
-            LinkedHashMap<Long, CellVisual> bandCells = entry.getValue();
-            for (Map.Entry<Long, CellVisual> visual : bandCells.entrySet()) {
-                CellVisual cell = visual.getValue();
-                visual.setValue(cell.advanceWind(now, effectiveWind(cell.cell.centroid(),
-                    cell.baseWind.windAt(now), now)));
-            }
+        for (var band : cells.values()) {
+            for (CellVisual visual : band.values()) advanceWind(visual, now);
         }
-        for (Map.Entry<BandCellKey, CellVisual> entry : retiringCells.entrySet()) {
-            CellVisual cell = entry.getValue();
-            entry.setValue(cell.advanceWind(now, effectiveWind(cell.cell.centroid(),
-                cell.baseWind.windAt(now), now)));
-        }
+        for (CellVisual visual : retiringCells.values()) advanceWind(visual, now);
         Iterator<EmberVisual> emberIterator = embers.values().iterator();
         while (emberIterator.hasNext()) {
             EmberVisual ember = emberIterator.next();
@@ -350,10 +341,19 @@ public final class ClientFireVisualManager {
         return level != null && activeLevel == level ? visualClock.now() : Long.MIN_VALUE;
     }
 
+    private void advanceWind(CellVisual visual, long now) {
+        Vec3 base = visual.baseWind.windAt(now);
+        visual.motionWind.sample(now, windAt(visual.cell.centroid(), base, now));
+    }
+
     public synchronized Vec3 effectiveWind(final Vec3 position, final Vec3 baseWind,
         final double gameTime) {
         Vec3 result = baseWind == null ? Vec3.ZERO : baseWind;
         if (position == null || !position.isFinite()) return result;
+        return windAt(position, result, gameTime);
+    }
+
+    private Vec3 windAt(Vec3 position, Vec3 result, double gameTime) {
         double x = result.x, y = result.y, z = result.z;
         for (FireWindImpulse impulse : windImpulses) {
             Vec3 origin = impulse.center();
@@ -578,41 +578,73 @@ public final class ClientFireVisualManager {
         }
     }
 
-    /**
-     * Fixed, client-thread-owned wind timeline. Prefix integrals make each
-     * particle query two binary searches, rather than walking its full life
-     * through every sampled wind value. No per-tick list copying is required.
-     */
+    // Only the motion history is sampled in the past. The network wind is
+    // queried at the monotonic current tick, so just keep its active ramp.
+    static final class BaseWind {
+        private long start;
+        private Vec3 from, to;
+
+        BaseWind(long now, Vec3 wind) {
+            start = now;
+            from = to = WindHistory.safeWind(wind);
+        }
+
+        Vec3 windAt(long now) {
+            if (now <= start) return from;
+            if (now >= start + WindHistory.RETARGET_TICKS || from == to) return to;
+            double t = now - start;
+            return new Vec3(from.x + (to.x - from.x) * t / WindHistory.RETARGET_TICKS,
+                from.y + (to.y - from.y) * t / WindHistory.RETARGET_TICKS,
+                from.z + (to.z - from.z) * t / WindHistory.RETARGET_TICKS);
+        }
+
+        void retarget(long now, Vec3 wind) {
+            from = windAt(now);
+            to = WindHistory.safeWind(wind);
+            if (from.equals(to)) from = to;
+            start = now;
+        }
+    }
+
+    /** Bounded motion timeline. Prefix integrals keep queries independent
+     * of particle age. Allocate longer histories only when the wind changes. */
     public static final class WindHistory {
         private static final int HISTORY_TICKS = 192;
         private static final int RETARGET_TICKS = 6;
         private static final int MOTION_CAPACITY = HISTORY_TICKS + 8;
-        private static final int BASE_CAPACITY = 8;
-        private final int capacity;
-        private final long[] ticks;
-        private final double[] x, y, z;
-        private final double[] integralX, integralY, integralZ;
+        private long[] ticks = new long[8];
+        private double[] x = new double[8], y = new double[8], z = new double[8];
+        private double[] integralX = new double[8], integralY = new double[8], integralZ = new double[8];
         private int first;
         private int count;
 
+        private WindHistory() { }
+
         static WindHistory initial(final long now, final Vec3 wind) {
-            WindHistory history = new WindHistory(MOTION_CAPACITY);
+            WindHistory history = new WindHistory();
             history.append(now, safeWind(wind));
             return history;
         }
 
-        private static WindHistory base(final long now, final Vec3 wind) {
-            WindHistory history = new WindHistory(BASE_CAPACITY);
-            history.append(now, safeWind(wind));
-            return history;
+        private void grow() {
+            // Copy in logical order in case pruning advanced the head.
+            int size = Math.min(MOTION_CAPACITY, ticks.length * 2);
+            long[] newTicks = new long[size];
+            for (int i = 0; i < count; i++) newTicks[i] = ticks[physical(i)];
+            x = grow(x, size);
+            y = grow(y, size);
+            z = grow(z, size);
+            integralX = grow(integralX, size);
+            integralY = grow(integralY, size);
+            integralZ = grow(integralZ, size);
+            first = 0;
+            ticks = newTicks;
         }
 
-        private WindHistory(final int capacity) {
-            this.capacity = capacity;
-            ticks = new long[capacity];
-            x = new double[capacity]; y = new double[capacity]; z = new double[capacity];
-            integralX = new double[capacity]; integralY = new double[capacity];
-            integralZ = new double[capacity];
+        private double[] grow(double[] values, int size) {
+            double[] grown = new double[size];
+            for (int i = 0; i < count; i++) grown[i] = values[physical(i)];
+            return grown;
         }
 
         void retarget(final long now, final Vec3 target) {
@@ -755,9 +787,22 @@ public final class ClientFireVisualManager {
                 if (count > 1) recomputeIntegral(last, physical(count - 2));
                 return;
             }
-            if (count == capacity) {
-                first = physical(1);
-                count--;
+            // Moving the end of an exactly constant segment changes no
+            // velocity or displacement. Keep both ends for future retargets.
+            if (count > 1 && x[last] == wind.x && y[last] == wind.y && z[last] == wind.z) {
+                int previous = physical(count - 2);
+                if (x[previous] == wind.x && y[previous] == wind.y && z[previous] == wind.z) {
+                    ticks[last] = tick;
+                    recomputeIntegral(last, previous);
+                    return;
+                }
+            }
+            if (count == ticks.length) {
+                if (count < MOTION_CAPACITY) grow();
+                else {
+                    first = physical(1);
+                    count--;
+                }
                 last = physical(count - 1);
             }
             int next = physical(count);
@@ -785,7 +830,7 @@ public final class ClientFireVisualManager {
         private int physical(final int logical) {
             // All lookups are at most one wrap beyond the current head.
             int index = first + logical;
-            return index >= capacity ? index - capacity : index;
+            return index >= ticks.length ? index - ticks.length : index;
         }
 
         private static Vec3 safeWind(final Vec3 wind) {
@@ -795,7 +840,7 @@ public final class ClientFireVisualManager {
 
     private static final class CellVisual {
         private final FireVisualCell cell;
-        private final WindHistory baseWind;
+        private final BaseWind baseWind;
         private final WindHistory motionWind;
         private final GeometryFade geometryFade;
         private final long transitionStartTick;
@@ -804,7 +849,7 @@ public final class ClientFireVisualManager {
         private final long lastSeenClientTick;
         private final int transitionTicks;
 
-        private CellVisual(final FireVisualCell cell, final WindHistory baseWind,
+        private CellVisual(final FireVisualCell cell, final BaseWind baseWind,
             final WindHistory motionWind, final GeometryFade geometryFade,
             final long transitionStartTick,
             final float transitionStartWeight, final float transitionTargetWeight,
@@ -826,7 +871,7 @@ public final class ClientFireVisualManager {
 
         private static CellVisual fadeIn(final FireVisualCell cell, final long now,
             final int transitionTicks) {
-            WindHistory baseWind = WindHistory.base(now, cell.wind());
+            BaseWind baseWind = new BaseWind(now, cell.wind());
             WindHistory motionWind = WindHistory.initial(now, cell.wind());
             // Direct heat arrives with an already hot, broad surface.
             // Keep ordinary kindling and representation changes gradual.
@@ -874,11 +919,6 @@ public final class ClientFireVisualManager {
             return new CellVisual(cell, baseWind, motionWind, geometryFade,
                 now, transitionWeight(now), 0.0F,
                 lastSeenClientTick, lifetime);
-        }
-
-        private CellVisual advanceWind(final long now, final Vec3 effectiveWind) {
-            motionWind.sample(now, effectiveWind);
-            return this;
         }
 
         private void appendSnapshots(final List<VisualCell> result, final long now) {

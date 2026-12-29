@@ -1,7 +1,6 @@
 package com.andye.warmod.warhead.client.obscuration;
 
 import com.andye.warmod.warhead.obscuration.network.ClientboundNuclearTerrainObscurationPayload;
-import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -88,6 +87,7 @@ public final class ClientNuclearTerrainObscurationManager {
         private final float visualScale;
         private final float destructionRadius;
         private final LinkedHashMap<Long, DustCell> cells = new LinkedHashMap<>();
+        private ObscurationImpactView cached;
         private long lastServerTick = Long.MIN_VALUE;
         private float currentMutationRadius;
         private float completedInteriorRadius;
@@ -107,6 +107,7 @@ public final class ClientNuclearTerrainObscurationManager {
             if (payload.serverGameTime() < lastServerTick
                 || payload.currentMutationRadius() + 0.01F < currentMutationRadius
                 || payload.completedInteriorRadius() + 0.01F < completedInteriorRadius) return;
+            cached = null;
             float from = Math.max(currentMutationRadius, payload.previousMutationRadius());
             float to = Math.min(destructionRadius,
                 Math.max(from, payload.currentMutationRadius()));
@@ -177,19 +178,22 @@ public final class ClientNuclearTerrainObscurationManager {
         }
 
         private boolean expire(final long now) {
-            cells.values().removeIf(cell -> {
+            if (cells.values().removeIf(cell -> {
                 if (cell.revealGameTime() == Long.MAX_VALUE) return false;
                 long persistence = 300L + Math.round(unit(cell.seed(), 2) * 240.0);
                 return now - cell.revealGameTime() > persistence;
-            });
+            })) cached = null;
             return (completionGameTime != Long.MIN_VALUE && cells.isEmpty())
                 || (lastServerTick != Long.MIN_VALUE && now - lastServerTick > 1_200L);
         }
 
         private ObscurationImpactView snapshot() {
-            return new ObscurationImpactView(id, center, visualScale,
-                destructionRadius, currentMutationRadius, completedInteriorRadius,
-                completionGameTime, List.copyOf(new ArrayList<>(cells.values())));
+            if (cached == null) {
+                cached = new ObscurationImpactView(id, center, visualScale,
+                    destructionRadius, currentMutationRadius, completedInteriorRadius,
+                    completionGameTime, List.copyOf(cells.values()));
+            }
+            return cached;
         }
     }
 

@@ -14,7 +14,8 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
+import it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionContext;
@@ -66,8 +67,8 @@ public final class NuclearTerrainObscurationRenderer {
         ArrayList<SelectedCell> selected = new ArrayList<>();
         for (ObscurationImpactView impact
             : ClientNuclearTerrainObscurationManager.INSTANCE.snapshot(level)) {
-            selected.addAll(selectCells(impact, camera.pos, viewProjection,
-                viewportWidth, viewportHeight, gameTime));
+            selectCells(impact, camera.pos, viewProjection,
+                viewportWidth, viewportHeight, gameTime, selected);
         }
         // Over water only the moving spray crest belongs above the surface.
         var cursor = new net.minecraft.core.BlockPos.MutableBlockPos();
@@ -89,53 +90,55 @@ public final class NuclearTerrainObscurationRenderer {
         frame = new Frame(camera.pos, gameTime, List.copyOf(selected), new Vec3(right.x, right.y, right.z));
     }
 
-    private static List<SelectedCell> selectCells(final ObscurationImpactView impact,
+    private record Candidate(DustCell cell, float opacity, double distanceSquared, long bin) { }
+
+    private static void selectCells(final ObscurationImpactView impact,
         final Vec3 camera, final Matrix4f viewProjection, final int viewportWidth,
-        final int viewportHeight, final double gameTime) {
-        ArrayList<SelectedCell> candidates = new ArrayList<>();
+        final int viewportHeight, final double gameTime, final List<SelectedCell> selected) {
+        ArrayList<Candidate> candidates = new ArrayList<>();
+        Vector4f clip = new Vector4f();
         for (DustCell cell : impact.cells()) {
-            double distanceSquared = cell.groundPosition().distanceToSqr(camera);
+            Vec3 pos = cell.groundPosition();
+            double distanceSquared = pos.distanceToSqr(camera);
             if (distanceSquared > MAX_DISTANCE * MAX_DISTANCE) continue;
-            float fade = cellFade(cell, gameTime);
-            if (fade <= 0.001F) continue;
-            float opacity = Mth.clamp((0.17F + cell.density() * 0.19F) * fade,
-                0.02F, 0.38F);
-            float cardRadius = Mth.clamp(2.8F + cell.cellSize() * 0.12F
-                + impact.visualScale() * 0.42F, 3.0F, 8.0F);
-            float height = Mth.clamp(1.8F + impact.visualScale() * 0.85F
-                + (float) unit(cell.seed(), 3) * 3.2F, 2.0F, 10.0F);
-            candidates.add(new SelectedCell(impact, cell, opacity, cardRadius,
-                height, distanceSquared));
-        }
-        candidates.sort(Comparator.comparingDouble(SelectedCell::distanceSquared));
-        Map<Long, Float> binOpacity = new HashMap<>();
-        ArrayList<SelectedCell> selected = new ArrayList<>(candidates.size());
-        for (SelectedCell candidate : candidates) {
-            Vec3 relative = candidate.cell().groundPosition().subtract(camera);
-            Vector4f clip = new Vector4f((float) relative.x, (float) relative.y,
-                (float) relative.z, 1.0F);
+            // Reject the same offscreen centres before allocating and sorting
+            // candidates. Keep the original per-impact order and optical budget.
+            clip.set((float)(pos.x - camera.x), (float)(pos.y - camera.y),
+                (float)(pos.z - camera.z), 1);
             viewProjection.transform(clip);
             if (clip.w <= 1.0E-5F) continue;
             float ndcX = clip.x / clip.w;
             float ndcY = clip.y / clip.w;
             if (ndcX < -1.25F || ndcX > 1.25F || ndcY < -1.25F || ndcY > 1.25F)
                 continue;
+            float fade = cellFade(cell, gameTime);
+            if (fade <= 0.001F) continue;
+            float opacity = Mth.clamp((0.17F + cell.density() * 0.19F) * fade,
+                0.02F, 0.38F);
             int pixelX = Mth.floor((ndcX * 0.5F + 0.5F) * viewportWidth);
             int pixelY = Mth.floor((ndcY * 0.5F + 0.5F) * viewportHeight);
             int binX = Math.floorDiv(pixelX, SCREEN_BIN_PIXELS);
             int binY = Math.floorDiv(pixelY, SCREEN_BIN_PIXELS);
             long bin = ((long) binX << 32) ^ (binY & 0xFFFF_FFFFL);
-            float accumulated = binOpacity.getOrDefault(bin, 0.0F);
+            candidates.add(new Candidate(cell, opacity, distanceSquared, bin));
+        }
+        candidates.sort(Comparator.comparingDouble(Candidate::distanceSquared));
+        var binOpacity = new Long2FloatOpenHashMap();
+        for (Candidate candidate : candidates) {
+            float accumulated = binOpacity.get(candidate.bin());
             float admitted = TerrainObscurationOpticalBudget.admittedOpacity(
                 accumulated, candidate.opacity(), TARGET_BIN_OPACITY);
             if (admitted <= 0.001F) continue;
-            float combined = TerrainObscurationOpticalBudget.accumulate(
-                accumulated, admitted);
-            binOpacity.put(bin, combined);
-            selected.add(new SelectedCell(candidate.impact(), candidate.cell(), admitted,
-                candidate.cardRadius(), candidate.height(), candidate.distanceSquared()));
+            binOpacity.put(candidate.bin(), TerrainObscurationOpticalBudget.accumulate(
+                accumulated, admitted));
+            DustCell cell = candidate.cell();
+            float cardRadius = Mth.clamp(2.8F + cell.cellSize() * 0.12F
+                + impact.visualScale() * 0.42F, 3.0F, 8.0F);
+            float height = Mth.clamp(1.8F + impact.visualScale() * 0.85F
+                + (float) unit(cell.seed(), 3) * 3.2F, 2.0F, 10.0F);
+            selected.add(new SelectedCell(impact, cell, admitted,
+                cardRadius, height, candidate.distanceSquared()));
         }
-        return List.copyOf(selected);
     }
 
     private static float cellFade(final DustCell cell, final double gameTime) {
@@ -150,7 +153,7 @@ public final class NuclearTerrainObscurationRenderer {
     }
 
     private static void submitGpu(final List<SelectedCell> selected) {
-        Map<ObscurationImpactView, ArrayList<EmitterCommand>> byImpact = new HashMap<>();
+        Map<ObscurationImpactView, ArrayList<EmitterCommand>> byImpact = new IdentityHashMap<>();
         for (SelectedCell item : selected) {
             DustCell cell = item.cell();
             DustColour colour = dustColour(cell.seed());
