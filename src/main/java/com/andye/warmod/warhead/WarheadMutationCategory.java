@@ -11,16 +11,17 @@ public enum WarheadMutationCategory {
     DECORATION,
     OTHER;
 
+    private static final WarheadMutationCategory[] BY_ID = values();
+
     byte wireId() {
         return (byte)ordinal();
     }
 
     static WarheadMutationCategory fromWireId(final byte id) {
         int index = Byte.toUnsignedInt(id);
-        WarheadMutationCategory[] values = values();
-        if (index >= values.length) {
+        if (index >= BY_ID.length) {
             throw new IllegalArgumentException("Unknown mutation category " + index);
         }
-        return values[index];
+        return BY_ID[index];
     }
 }

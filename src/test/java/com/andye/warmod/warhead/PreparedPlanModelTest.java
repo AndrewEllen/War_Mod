@@ -23,6 +23,41 @@ final class PreparedPlanModelTest {
     static { SharedConstants.tryDetectVersion(); Bootstrap.bootStrap(); }
 
     @Test
+    void duplicateChecksAreBoundedAndCannotIncreaseMutationBudget() {
+        var mixed = new WarheadPreparedCommitManager.TickBudget();
+        for (int i = 0; i < 32; i++) {
+            assertTrue(mixed.available());
+            mixed.charge(false);
+            mixed.charge(true);
+        }
+        assertFalse(mixed.available());
+        var duplicates = new WarheadPreparedCommitManager.TickBudget();
+        for (int i = 0; i < 128; i++) {
+            assertTrue(duplicates.available());
+            duplicates.charge(false);
+        }
+        assertFalse(duplicates.available());
+    }
+
+    @Test
+    void streamingDiagnosticsDoNotMutatePublishedCounts() {
+        var section = new PreparedSectionPlan(1, 5, PreparedMutationPhase.IMMEDIATE_CRATER,
+            new int[] {2, 3, 8}, new int[] {4, 5, 6}, new int[] {1, 1, 2},
+            BitSet.valueOf(new long[] {2}), new BitSet());
+        var plan = new PreparedChunkPlan(new ChunkPos(0, 1), 5, 0, List.of(section),
+            List.of(new PreparedBiomeSectionPlan(1, Long.MIN_VALUE | 3)), List.of(), new int[0], 77);
+        var sum = new PlanStatistics.Accumulator();
+        var part = WarheadPlanCompiler.statistics(plan);
+        sum.add(part);
+        var first = sum.snapshot();
+        sum.add(part);
+        assertEquals(1L, first.semanticMutations());
+        assertEquals(3L, first.changedBiomeQuarts());
+        assertEquals(java.util.Map.of(1, 2L, 2, 1L), first.replacementHistogram());
+        assertEquals(first.add(first), sum.snapshot());
+    }
+
+    @Test
     void sectionConstructorDefensivelyCopiesMutationArraysAndMasks() {
         int[] indices = {1, 7};
         int[] expected = {10, 11};

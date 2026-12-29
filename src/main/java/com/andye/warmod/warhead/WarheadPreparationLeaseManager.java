@@ -45,7 +45,10 @@ public final class WarheadPreparationLeaseManager {
 
     public static synchronized void registerLifecycle() {
         if (registered) return;
-        ServerTickEvents.END_LEVEL_TICK.register(WarheadPreparationLeaseManager::tick);
+        // Read the commit count before locking the lease map. Commit completion
+        // can release a lease while holding the commit manager lock.
+        ServerTickEvents.END_LEVEL_TICK.register(level ->
+            tick(level, WarheadPreparedCommitManager.activeCount(level)));
         ServerLevelEvents.UNLOAD.register((server, level) -> clearLevel(level));
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> clearAll());
         registered = true;
@@ -166,7 +169,7 @@ public final class WarheadPreparationLeaseManager {
         return state == null ? 0 : state.references.count(chunk.pack());
     }
 
-    private static synchronized void tick(final ServerLevel level) {
+    private static synchronized void tick(final ServerLevel level, final int activeCommits) {
         LevelState state = LEVELS.get(level);
         if (state == null) return;
         long now = level.getGameTime();
@@ -201,6 +204,11 @@ public final class WarheadPreparationLeaseManager {
 
         int remaining = requestBudget(state.pendingLoads.size(),
             state.references.distinctChunks() - state.ticketed.size());
+        // Limit new FULL loads while multiple detonations are lighting
+        // craters. This changes only the rate, never the leased footprint.
+        if (remaining > 0 && state.leases.size() > 1 && activeCommits >= 4) {
+            remaining = Math.min(remaining, overlapBudget(state.pendingLoads.size()));
+        }
         if (remaining == 0) return;
         for (Lease lease : state.leases.values()) {
             int inspected = 0;
@@ -228,13 +236,16 @@ public final class WarheadPreparationLeaseManager {
         }
     }
 
+    static int overlapBudget(int outstanding) {
+        return Math.clamp(72 - outstanding, 0, 12);
+    }
+
     private static boolean fullChunkReady(final ServerLevel level,
         final LevelState state, final long packed) {
         CompletableFuture<?> future = state.loads.get(packed);
         if (!state.ticketed.contains(packed) || future == null || !future.isDone()
             || future.isCompletedExceptionally()) return false;
-        ChunkPos chunk = ChunkPos.unpack(packed);
-        return level.getChunkSource().getChunkNow(chunk.x(), chunk.z()) != null;
+        return level.getChunkSource().getChunkNow(ChunkPos.getX(packed), ChunkPos.getZ(packed)) != null;
     }
 
     private static void releaseReference(final ServerLevel level,

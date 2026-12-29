@@ -28,6 +28,28 @@ public record PlanStatistics(long changedChunks, long changedSections,
             categories.add(other.categories), histogram);
     }
 
+    /** Server-thread aggregation. Freeze diagnostics only when publishing or draining a batch. */
+    static final class Accumulator {
+        private long chunks, sections, blocks, quarts, semantic, bytes;
+        private MutationCategoryCounts counts = MutationCategoryCounts.empty();
+        private final HashMap<Integer, Long> histogram = new HashMap<>();
+
+        void add(PlanStatistics part) {
+            chunks += part.changedChunks;
+            sections += part.changedSections;
+            blocks += part.changedBlocks;
+            quarts += part.changedBiomeQuarts;
+            semantic += part.semanticMutations;
+            bytes += part.estimatedBytes;
+            counts = counts.add(part.categories);
+            part.replacementHistogram.forEach((state, count) -> histogram.merge(state, count, Long::sum));
+        }
+
+        PlanStatistics snapshot() {
+            return new PlanStatistics(chunks, sections, blocks, quarts, semantic, bytes, counts, histogram);
+        }
+    }
+
     public static PlanStatistics empty() {
         return new PlanStatistics(0L, 0L, 0L, 0L, 0L, 0L,
             MutationCategoryCounts.empty(), Map.of());

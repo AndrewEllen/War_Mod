@@ -37,6 +37,7 @@ final class WarheadChunkSnapshot {
     private volatile boolean surfaceTerrainDerived;
     private volatile boolean surfaceDerived;
     private volatile boolean verticalDerived;
+    private boolean verified;
     private int[] terrainSurfaceY;
     private int[] columnFlags;
     private int[] surfaceStateIds;
@@ -114,13 +115,36 @@ final class WarheadChunkSnapshot {
         final List<WarheadPackedSection> packedSections,
         final byte[] sectionCoverage, final int[] requiredFeaturesBySection,
         final long[] haloPositions, final int[] haloStateIds) {
+        this(chunk, chunkRevision, minimumSectionY, sectionRevisions, minimumBuildY, maximumBuildY,
+            craterMinimumY, craterMaximumY, features, motionTopY, oceanTopY, metadata,
+            packedSections, sectionCoverage, requiredFeaturesBySection, halo(haloPositions, haloStateIds));
+    }
+
+    private static Long2IntOpenHashMap halo(long[] positions, int[] states) {
+        if (positions == null || states == null || positions.length != states.length) {
+            throw new IllegalArgumentException("Malformed snapshot halo");
+        }
+        var map = new Long2IntOpenHashMap(positions.length);
+        for (int i = 0; i < positions.length; i++) map.put(positions[i], states[i]);
+        return map;
+    }
+
+    /** Takes ownership of the detached border map created just for this snapshot. */
+    WarheadChunkSnapshot(final ChunkPos chunk, final long chunkRevision,
+        final int minimumSectionY, final long[] sectionRevisions,
+        final int minimumBuildY, final int maximumBuildY,
+        final int craterMinimumY, final int craterMaximumY, final int features,
+        final int[] motionTopY, final int[] oceanTopY,
+        final WarheadStateMetadata metadata,
+        final List<WarheadPackedSection> packedSections,
+        final byte[] sectionCoverage, final int[] requiredFeaturesBySection,
+        final Long2IntOpenHashMap halo) {
         if (chunk == null || sectionRevisions == null || motionTopY.length != 256
             || oceanTopY.length != 256 || metadata == null || packedSections == null
             || sectionCoverage == null || requiredFeaturesBySection == null
             || sectionCoverage.length != sectionRevisions.length
             || requiredFeaturesBySection.length != sectionRevisions.length
-            || haloPositions == null || haloStateIds == null
-            || haloPositions.length != haloStateIds.length) {
+            || halo == null) {
             throw new IllegalArgumentException("Malformed packed warhead chunk snapshot");
         }
         this.chunk = chunk;
@@ -141,11 +165,8 @@ final class WarheadChunkSnapshot {
         }
         this.sectionCoverage = sectionCoverage.clone();
         this.requiredFeaturesBySection = requiredFeaturesBySection.clone();
-        this.haloStateIds = new Long2IntOpenHashMap(haloPositions.length);
+        this.haloStateIds = halo;
         this.haloStateIds.defaultReturnValue(-1);
-        for (int index = 0; index < haloPositions.length; index++) {
-            this.haloStateIds.put(haloPositions[index], haloStateIds[index]);
-        }
     }
 
     ChunkPos chunk() { return chunk; }
@@ -251,7 +272,8 @@ final class WarheadChunkSnapshot {
     }
 
     /** Resolves every derived read on detached data before worker compilation. */
-    void preflight() {
+    synchronized void preflight() {
+        if (verified) return;
         if (hasFeature(WarheadSnapshotFeatures.CRATER_VOLUME)) {
             requireCoverage(WarheadSnapshotFeatures.CRATER_VOLUME);
         }
@@ -269,6 +291,7 @@ final class WarheadChunkSnapshot {
             requireCoverage(WarheadSnapshotFeatures.BIOMES);
             requireValidColumnHeights(WarheadSnapshotFeatures.BIOMES);
         }
+        verified = true;
     }
 
     private void requireValidColumnHeights(final int feature) {
@@ -377,15 +400,13 @@ final class WarheadChunkSnapshot {
         return requireStateIdAt(localX, y, localZ,
             WarheadSnapshotFeatures.CRATER_VOLUME);
     }
-    int craterFlags(final int localX, final int y, final int localZ) {
+    int craterFlags(final int localX, final int y, final int localZ, final int stateId) {
         if (craterFlags != null) return craterFlags[craterIndex(localX, y, localZ)];
-        return metadata.flags(requireStateIdAt(localX, y, localZ,
-            WarheadSnapshotFeatures.CRATER_VOLUME));
+        return metadata.flags(stateId);
     }
-    float craterResistance(final int localX, final int y, final int localZ) {
+    float craterResistance(final int localX, final int y, final int localZ, final int stateId) {
         if (craterResistance != null) return craterResistance[craterIndex(localX, y, localZ)];
-        return metadata.explosionResistance(requireStateIdAt(localX, y, localZ,
-            WarheadSnapshotFeatures.CRATER_VOLUME));
+        return metadata.explosionResistance(stateId);
     }
 
     private int craterIndex(final int localX, final int y, final int localZ) {
@@ -502,7 +523,16 @@ final class WarheadChunkSnapshot {
                     int scanMaximum = Math.min(maximumBuildY,
                         terrainY + VERTICAL_SCAN_ABOVE_SURFACE);
                     for (int y = scanMinimum; y <= scanMaximum; y++) {
-                        int stateId = verticalStateIdAt(localX, y, localZ);
+                        if (y == scanMinimum || (y & 15) == 0) {
+                            var coverage = sectionCoverage(y >> 4);
+                            if (coverage == WarheadSectionCoverage.PROVEN_ALL_AIR
+                                || coverage == WarheadSectionCoverage.PROVEN_IRRELEVANT) {
+                                y |= 15;
+                                continue;
+                            }
+                        }
+                        int stateId = requireStateIdAt(localX, y, localZ,
+                            WarheadSnapshotFeatures.VERTICAL_FEATURES);
                         int stateFlags = metadata.flags(stateId);
                         if (!WarheadSnapshotFlags.relevantVertical(stateFlags)) continue;
                         // Skip buried clay in mesas before appending any positions.

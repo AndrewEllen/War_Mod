@@ -5,6 +5,14 @@ import org.junit.jupiter.api.Test;
 
 final class WarheadPreparationBudgetTest {
     @Test
+    void overlappingCommitsLeaveHeadroomForRelighting() {
+        assertEquals(12, WarheadPreparationLeaseManager.overlapBudget(0));
+        assertEquals(3, WarheadPreparationLeaseManager.overlapBudget(69));
+        assertEquals(0, WarheadPreparationLeaseManager.overlapBudget(72));
+        assertEquals(0, WarheadPreparationLeaseManager.overlapBudget(240));
+    }
+
+    @Test
     void outerTerrainWaitsForCapacityAndCompletedLeasesStopScanning() {
         int limit = WarheadPreparationLeaseManager.MAX_OUTSTANDING_LOADS;
         assertEquals(48, WarheadPreparationLeaseManager.requestBudget(0, 2300));

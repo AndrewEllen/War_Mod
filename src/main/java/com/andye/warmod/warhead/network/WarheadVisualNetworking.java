@@ -39,6 +39,8 @@ public final class WarheadVisualNetworking {
             ClientboundWarheadTimingCorrectionPayload.STREAM_CODEC);
         PayloadTypeRegistry.clientboundPlay().register(ClientboundWarheadClientControlPayload.TYPE,
             ClientboundWarheadClientControlPayload.STREAM_CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(ClientboundBlastBiomes.TYPE,
+            ClientboundBlastBiomes.STREAM_CODEC);
         PayloadTypeRegistry.clientboundPlay().register(ClientboundWarheadTerrainCommitPayload.TYPE,
             ClientboundWarheadTerrainCommitPayload.STREAM_CODEC);
         PayloadTypeRegistry.serverboundPlay().register(ServerboundWarheadTerrainCommitAckPayload.TYPE,

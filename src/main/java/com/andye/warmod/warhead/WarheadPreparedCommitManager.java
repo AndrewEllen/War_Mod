@@ -6,6 +6,7 @@ import com.andye.warmod.WarMod;
 import com.andye.warmod.diagnostics.WarModPerformanceDiagnostics;
 import com.andye.warmod.diagnostics.WarheadLifecycleDiagnostics;
 import com.andye.warmod.warhead.network.ClientboundWarheadTerrainCommitPayload;
+import com.andye.warmod.warhead.network.ClientboundBlastBiomes;
 import com.andye.warmod.warhead.obscuration.NuclearTerrainObscurationEmitter;
 import com.andye.warmod.worldgen.ModBiomes;
 import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
@@ -15,7 +16,6 @@ import it.unimi.dsi.fastutil.shorts.ShortSet;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
-import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -48,6 +48,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.lighting.LightEngine;
 import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 
@@ -67,6 +68,20 @@ public final class WarheadPreparedCommitManager {
     private static final byte IMMEDIATE_APPLIED = 1;
     private static final byte RADIAL_APPLIED = 2;
     private static final int MAX_CHUNKS_PER_TICK = 32;
+
+    // Already-applied overlaps do not queue lighting or mesh work. Keep a
+    // separate hard limit on probes and retain the shared wall-clock budget.
+    static final class TickBudget {
+        private int mutations = MAX_CHUNKS_PER_TICK;
+        private int attempts = 4 * MAX_CHUNKS_PER_TICK;
+
+        boolean available() { return mutations > 0 && attempts > 0; }
+
+        void charge(boolean changedOrUnavailable) {
+            attempts--;
+            if (changedOrUnavailable) mutations--;
+        }
+    }
     private static final int FINAL_APPLICATION_TICK = 15;
     private static final int MAX_FALLBACK_COMPILES_PER_TICK = 2;
     private static final long FALLBACK_COMPILE_BUDGET_NANOS = 3_000_000L;
@@ -80,9 +95,9 @@ public final class WarheadPreparedCommitManager {
     private static final int MAX_EXACT_LIGHT_CHECKS = 512;
     private static final int UPDATE_FLAGS = Block.UPDATE_KNOWN_SHAPE
         | Block.UPDATE_SUPPRESS_DROPS;
-    private static final EnumSet<Heightmap.Types> LIVE_HEIGHTMAPS = EnumSet.of(
+    private static final Heightmap.Types[] LIVE_HEIGHTMAPS = {
         Heightmap.Types.WORLD_SURFACE, Heightmap.Types.OCEAN_FLOOR,
-        Heightmap.Types.MOTION_BLOCKING, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES);
+        Heightmap.Types.MOTION_BLOCKING, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES};
     private static final Map<ServerLevel, ArrayDeque<Commit>> COMMITS =
         new IdentityHashMap<>();
     private static boolean registered;
@@ -138,6 +153,11 @@ public final class WarheadPreparedCommitManager {
             PlanStatistics.empty());
         return begin(level, UUID.randomUUID(), plan, source, yield, visualSeed,
             customFire, true, new FlashIgnition());
+    }
+
+    static synchronized int activeCount(ServerLevel level) {
+        var commits = COMMITS.get(level);
+        return commits == null ? 0 : commits.size();
     }
 
     public static synchronized boolean active(final ServerLevel level,
@@ -219,12 +239,12 @@ public final class WarheadPreparedCommitManager {
             WarModServerWorkScheduler.WorkClass.CRATER_COMMIT, commitBudgetNanos(
                 level.getGameTime(), WarModServerWorkScheduler.elapsedTickNanos(level)))) {
             if (!permit.available()) return;
-            int remaining = MAX_CHUNKS_PER_TICK;
+            TickBudget budget = new TickBudget();
             int scheduled = commits.size();
             // Rotate even when the first large impact consumes the whole slice.
-            while (scheduled-- > 0 && remaining > 0 && System.nanoTime() < permit.deadlineNanos()) {
+            while (scheduled-- > 0 && budget.available() && System.nanoTime() < permit.deadlineNanos()) {
                 Commit commit = commits.removeFirst();
-                remaining -= commit.advance(level, permit.deadlineNanos(), remaining);
+                commit.advance(level, permit.deadlineNanos(), budget);
                 if (commit.complete(level)) {
                     commit.releaseFallbackLease(level);
                     WarheadLifecycleDiagnostics.completed(level, commit.plan.impactId());
@@ -406,8 +426,8 @@ public final class WarheadPreparedCommitManager {
                 long packed = chunkPlan.chunk().pack();
                 if (!plan.footprint().requiredChunks().contains(packed)
                     || chunks.putIfAbsent(packed, chunkPlan) != null) continue;
-                // Sealed plans already contain aggregate worker statistics.
-                if (fallbackOwner || !plan.chunks().containsKey(packed)) {
+                // Sealed and streamed plans carry cumulative worker statistics.
+                if (fallbackOwner) {
                     PlanStatistics statistics = WarheadPlanCompiler.statistics(chunkPlan);
                     plannedStatistics = plannedStatistics.add(statistics);
                     plannedCells += Math.toIntExact(Math.min(Integer.MAX_VALUE,
@@ -433,7 +453,7 @@ public final class WarheadPreparedCommitManager {
                 plannedStatistics);
         }
 
-        private int advance(final ServerLevel level, final long deadline, final int limit) {
+        private void advance(final ServerLevel level, final long deadline, final TickBudget budget) {
             int age = (int)Math.max(0L, level.getGameTime() - startedAt);
             // Process already prepared thermal candidates before fallback
             // compilation can use up this tick's work allowance.
@@ -452,8 +472,13 @@ public final class WarheadPreparedCommitManager {
                     compileDetachedFallback(level, deadline);
                     streamClosed = fallbackQueue.isEmpty();
                 } else {
-                    addChunks(WarheadPreparationCoordinator.drainPreparedChunks(level,
-                        preparationId, plan.impactId()), false);
+                    var batch = WarheadPreparationCoordinator.drainPreparedBatch(level,
+                        preparationId, plan.impactId());
+                    if (!batch.chunks().isEmpty()) {
+                        plannedStatistics = batch.statistics();
+                        plannedCells = (int)Math.min(Integer.MAX_VALUE, plannedStatistics.changedBlocks());
+                        addChunks(batch.chunks(), false);
+                    }
                     if (streamState == ImpactStreamState.COMPLETE) {
                         streamClosed = true;
                     } else if (System.nanoTime() < deadline) {
@@ -465,7 +490,7 @@ public final class WarheadPreparedCommitManager {
             }
             if (!hadFlash) flash.advance(level, plan.center(), plan.footprint().craterRadius(),
                 visualSeed, age, deadline);
-            int used = applyAvailable(level, age, deadline, limit);
+            applyAvailable(level, age, deadline, budget);
             double reach = plan.footprint().maximumMutationRadius();
             double radius = Math.min(reach, age * WarheadVisualMath.NUCLEAR_BLOCKS_PER_TICK);
             boolean applied = allPhasesApplied();
@@ -480,7 +505,6 @@ public final class WarheadPreparedCommitManager {
                     + "({} ticks): applied={}/{}, received={}, pendingSync={}", plan.impactId(),
                     target, appliedChunkCount(), plan.footprint().requiredChunkCount(), chunks.size(), pendingSync);
             }
-            return used;
         }
 
         private void startFallback(final ServerLevel level, final String reason) {
@@ -555,10 +579,10 @@ public final class WarheadPreparedCommitManager {
             fallbackLeaseId = null;
         }
 
-        private int applyAvailable(final ServerLevel level, final int age,
-            final long deadline, final int limit) {
+        private void applyAvailable(final ServerLevel level, final int age,
+            final long deadline, final TickBudget budget) {
             int used = 0;
-            while (used < limit && System.nanoTime() < deadline) {
+            while (budget.available() && System.nanoTime() < deadline) {
                 boolean close = !nearby.isEmpty() && nearby.peek().due() <= age;
                 boolean other = !pending.isEmpty() && pending.peek().due() <= age;
                 if (!close && !other) break;
@@ -567,7 +591,7 @@ public final class WarheadPreparedCommitManager {
                 Pending next = queue.remove();
                 long packed = next.chunk().chunk().pack();
                 // A late radial pass and the crater can share one light/packet update.
-                applyChunk(level, next.chunk(), true, age >= next.radial());
+                budget.charge(applyChunk(level, next.chunk(), true, age >= next.radial()));
                 byte phases = appliedPhases.get(packed);
                 if (phases != (IMMEDIATE_APPLIED | RADIAL_APPLIED)) {
                     // An unavailable chunk only gets one attempt per tick.
@@ -576,24 +600,46 @@ public final class WarheadPreparedCommitManager {
                 }
                 used++;
             }
-            return used;
         }
 
-        private void applyChunk(final ServerLevel level, final PreparedChunkPlan chunkPlan,
+        private boolean applyChunk(final ServerLevel level, final PreparedChunkPlan chunkPlan,
             final boolean immediate, final boolean radial) {
             long commitStarted = WarModPerformanceDiagnostics.begin();
             long packed = chunkPlan.chunk().pack();
             byte previous = appliedPhases.get(packed);
             boolean applyImmediate = immediate && (previous & IMMEDIATE_APPLIED) == 0;
             boolean applyRadial = radial && (previous & RADIAL_APPLIED) == 0;
-            if (!applyImmediate && !applyRadial) return;
+            if (!applyImmediate && !applyRadial) return false;
             LevelChunk chunk = level.getChunkSource().getChunkNow(
                 chunkPlan.chunk().x(), chunkPlan.chunk().z());
-            if (chunk == null) return;
+            if (chunk == null) return true;
             // Check the live crown before radial stripping. The section revision checks
             // below reject stale pale-log mutations where the trunk has moved.
             if (applyRadial && !chunkPlan.trees().isEmpty()) {
                 BlastTreeFall.radial(level, plan.center(), chunkPlan.trees());
+            }
+            // Most outer chunks in a cluster touch only the biome dome. Check
+            // its live palette before allocating block, fire or light work.
+            boolean biomeOnly = applyRadial && chunkPlan.blockSections().isEmpty()
+                && chunkPlan.trees().isEmpty() && chunkPlan.fireMutations().isEmpty();
+            if (biomeOnly) {
+                int quarts = changedBiomeQuarts;
+                int sections = changedSections;
+                BitSet biomes = applyBiomes(level, chunk, chunkPlan.biomeSections());
+                boolean changed = !biomes.isEmpty();
+                if (changed) {
+                    chunk.markUnsaved();
+                    queueSync(level, chunk, false, biomes, Map.of(), Map.of(), false);
+                    int delta = changedBiomeQuarts - quarts;
+                    WarheadLifecycleDiagnostics.chunkApplied(level, plan.impactId(), packed,
+                        changedSections - sections, 0, delta, 0, 0, 0,
+                        new MutationCategoryCounts(0, 0, 0, 0, 0, 0, 0, 0, delta, 0),
+                        0, 0, 0, false, true);
+                }
+                appliedPhases.put(packed, (byte)(previous | RADIAL_APPLIED));
+                WarModPerformanceDiagnostics.record(
+                    WarModPerformanceDiagnostics.Subsystem.WARHEAD_BULK_COMMIT, commitStarted);
+                return changed;
             }
             ServerPlayer source = sourcePlayer(level);
             ChangeBounds bounds = new ChangeBounds();
@@ -623,21 +669,19 @@ public final class WarheadPreparedCommitManager {
                     changedSections++;
                 }
             }
-            boolean biomeChanged = applyRadial && applyBiomes(level, chunk,
-                chunkPlan.biomeSections());
+            BitSet biomes = applyRadial ? applyBiomes(level, chunk, chunkPlan.biomeSections()) : new BitSet();
+            boolean biomeChanged = !biomes.isEmpty();
             // Custom ignitions are replicated as patches. Only vanilla fire
             // writes a block that requires height, lighting and packet repair.
             blockChanged |= applyFires(level, chunkPlan.fireMutations(),
                 applyImmediate, applyRadial, bounds);
-            if (blockChanged) {
-                repairHeightmaps(chunk, bounds);
-                chunk.getSkyLightSources().fillFrom(chunk);
-                chunk.markUnsaved();
-            }
-            if (biomeChanged) chunk.markUnsaved();
             boolean specialMutation = specialPathMutations > specialBefore;
+            boolean relight = specialMutation || !directLightingChanges.isEmpty();
+            if (blockChanged) repairHeightmaps(chunk, bounds);
+            if (relight) chunk.getSkyLightSources().fillFrom(chunk);
             if (blockChanged || biomeChanged) {
-                queueSync(level, chunk, blockChanged, biomeChanged,
+                chunk.markUnsaved();
+                queueSync(level, chunk, relight, biomes,
                     sectionChanges, directLightingChanges, specialMutation);
             }
             if (applyImmediate) previous |= IMMEDIATE_APPLIED;
@@ -659,6 +703,8 @@ public final class WarheadPreparedCommitManager {
             WarModPerformanceDiagnostics.record(
                 WarModPerformanceDiagnostics.Subsystem.WARHEAD_BULK_COMMIT,
                 commitStarted);
+            return blockChanged || biomeChanged || craterFire + treeFire + groundFire != firesBefore
+                || (applyRadial && !chunkPlan.trees().isEmpty());
         }
 
         private boolean applySection(final ServerLevel level, final LevelChunk chunk,
@@ -682,6 +728,8 @@ public final class WarheadPreparedCommitManager {
             BitSet survival = plan.survivalMaskUnsafe();
             BitSet supportCheck = plan.supportCheckMaskUnsafe();
             byte[] categories = plan.mutationCategoriesUnsafe();
+            WarheadExplosionWorkManager.FastExplosion explosion = null;
+            boolean wasEmpty = section.hasOnlyAir();
             boolean directChanged = false;
             boolean changed = false;
             ShortOpenHashSet changedPositions = null;
@@ -720,10 +768,13 @@ public final class WarheadPreparedCommitManager {
                     // recoloured. Keep its orientation, joins and water state.
                     cellChanged = level.setBlock(position.immutable(), replacement, UPDATE_FLAGS);
                 } else if (semantic.get(index)) {
+                    if (explosion == null) {
+                        explosion = new WarheadExplosionWorkManager.FastExplosion(level, source,
+                            this.plan.center(), Math.max(1.0F,
+                                this.plan.footprint().terrainProfile().entityBlastRadius()));
+                    }
                     cellChanged = WarheadExplosionWorkManager.applyPreparedSemanticMutation(
-                        level, source, position.immutable(), planCenter(),
-                        this.plan.footprint().terrainProfile().entityBlastRadius(),
-                        replacement);
+                        level, position.immutable(), live, explosion, replacement);
                 } else {
                     if (live.equals(replacement)) {
                         alreadyEqualCells++;
@@ -744,7 +795,7 @@ public final class WarheadPreparedCommitManager {
                         plan.sectionY(), ignored -> new ShortOpenHashSet(indices.length));
                     short packedPosition = (short)(localX << 8 | localZ << 4 | localY);
                     changedPositions.add(packedPosition);
-                    if (!semantic.get(index)) {
+                    if (!semantic.get(index) && LightEngine.hasDifferentLightProperties(live, replacement)) {
                         if (relightPositions == null) relightPositions = directLightingChanges.computeIfAbsent(
                             plan.sectionY(), ignored -> new ShortOpenHashSet(indices.length));
                         relightPositions.add(packedPosition);
@@ -755,18 +806,24 @@ public final class WarheadPreparedCommitManager {
             }
             if (directChanged) {
                 section.recalcBlockCounts();
+                if (wasEmpty != section.hasOnlyAir()) {
+                    level.getChunkSource().getLightEngine().updateSectionStatus(
+                        SectionPos.of(chunk.getPos(), plan.sectionY()), section.hasOnlyAir());
+                    // Even transparent blocks can change which sections store light.
+                    directLightingChanges.computeIfAbsent(plan.sectionY(), ignored -> new ShortOpenHashSet());
+                }
                 revisions.war_mod$markBulkSectionChanged(plan.sectionY());
             }
             return changed;
         }
 
         @SuppressWarnings("unchecked")
-        private boolean applyBiomes(final ServerLevel level, final LevelChunk chunk,
+        private BitSet applyBiomes(final ServerLevel level, final LevelChunk chunk,
             final List<PreparedBiomeSectionPlan> plans) {
-            if (plans.isEmpty()) return false;
+            BitSet dirty = new BitSet();
+            if (plans.isEmpty()) return dirty;
             Holder<Biome> wasteland = level.registryAccess().lookupOrThrow(Registries.BIOME)
                 .getOrThrow(ModBiomes.NUCLEAR_WASTELAND);
-            boolean changed = false;
             for (PreparedBiomeSectionPlan plan : plans) {
                 int blockY = SectionPos.sectionToBlockCoord(plan.sectionY());
                 if (blockY < level.dimensionType().minY()
@@ -777,27 +834,33 @@ public final class WarheadPreparedCommitManager {
                     (PalettedContainer<Holder<Biome>>)section.getBiomes();
                 long mask = plan.quartMask();
                 boolean sectionChanged = false;
-                while (mask != 0L) {
-                    int bit = Long.numberOfTrailingZeros(mask);
-                    mask &= mask - 1L;
-                    int localY = bit / 16;
-                    int remainder = bit % 16;
-                    int localZ = remainder / 4;
-                    int localX = remainder % 4;
-                    if (!section.getNoiseBiome(localX, localY, localZ)
-                        .is(ModBiomes.NUCLEAR_WASTELAND)) {
-                        biomes.set(localX, localY, localZ, wasteland);
-                        changed = true;
-                        sectionChanged = true;
+                // Acquire once per modified section, never for duplicate masks.
+                try {
+                    while (mask != 0L) {
+                        int bit = Long.numberOfTrailingZeros(mask);
+                        mask &= mask - 1L;
+                        int x = bit & 3;
+                        int z = (bit >> 2) & 3;
+                        int y = bit >> 4;
+                        if (biomes.get(x, y, z).is(ModBiomes.NUCLEAR_WASTELAND)) continue;
+                        if (!sectionChanged) {
+                            biomes.acquire();
+                            sectionChanged = true;
+                        }
+                        biomes.getAndSetUnchecked(x, y, z, wasteland);
                         changedBiomeQuarts++;
                     }
+                } finally {
+                    if (sectionChanged) biomes.release();
                 }
-                if (sectionChanged && changedSectionIds.add(SectionPos.asLong(
+                if (!sectionChanged) continue;
+                dirty.set(level.getSectionIndex(blockY));
+                if (changedSectionIds.add(SectionPos.asLong(
                     chunk.getPos().x(), plan.sectionY(), chunk.getPos().z()))) {
                     changedSections++;
                 }
             }
-            return changed;
+            return dirty;
         }
 
         private boolean applyFires(final ServerLevel level,
@@ -829,30 +892,31 @@ public final class WarheadPreparedCommitManager {
         }
 
         private void repairHeightmaps(final LevelChunk chunk, final ChangeBounds bounds) {
-            BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-            int baseX = chunk.getPos().getMinBlockX();
-            int baseZ = chunk.getPos().getMinBlockZ();
+            Heightmap[] maps = new Heightmap[LIVE_HEIGHTMAPS.length];
+            int[] previous = new int[maps.length];
+            for (int i = 0; i < maps.length; i++) {
+                maps[i] = chunk.getOrCreateHeightmapUnprimed(LIVE_HEIGHTMAPS[i]);
+            }
             for (int column = bounds.columns.nextSetBit(0); column >= 0;
                 column = bounds.columns.nextSetBit(column + 1)) {
-                int localX = column & 15;
-                int localZ = column >> 4;
-                int worldX = baseX + localX;
-                int worldZ = baseZ + localZ;
-                for (Heightmap.Types type : LIVE_HEIGHTMAPS) {
-                    Heightmap heightmap = chunk.getOrCreateHeightmapUnprimed(type);
-                    int oldTop = heightmap.getHighestTaken(localX, localZ);
-                    if (bounds.maximumY[column] < oldTop) continue;
-                    if (bounds.minimumY[column] <= oldTop && oldTop >= chunk.getMinY() && oldTop < chunk.getMinY() + chunk.getHeight()) {
-                        cursor.set(worldX, oldTop, worldZ);
-                        heightmap.update(localX, oldTop, localZ, chunk.getBlockState(cursor));
-                    }
-                    int updatedTop = heightmap.getHighestTaken(localX, localZ);
-                    for (int y = bounds.maximumY[column]; y > updatedTop; y--) {
-                        cursor.set(worldX, y, worldZ);
-                        BlockState state = chunk.getBlockState(cursor);
-                        if (type.isOpaque().test(state)) {
-                            heightmap.update(localX, y, localZ, state);
-                            break;
+                int x = column & 15;
+                int z = column >> 4;
+                int top = Math.min(bounds.maximumY[column], chunk.getMinY() + chunk.getHeight() - 1);
+                int unresolved = 0;
+                for (int i = 0; i < maps.length; i++) {
+                    previous[i] = maps[i].getHighestTaken(x, z);
+                    if (previous[i] <= top) unresolved |= 1 << i;
+                }
+                // A single descending pass finds additions for all four maps.
+                // At the old top let vanilla handle removal, including cavities
+                // below our changed band and columns now completely empty.
+                for (int y = top; unresolved != 0 && y >= bounds.minimumY[column]; y--) {
+                    BlockState state = chunk.getSection(chunk.getSectionIndex(y)).getBlockState(x, y & 15, z);
+                    for (int bits = unresolved; bits != 0; bits &= bits - 1) {
+                        int i = Integer.numberOfTrailingZeros(bits);
+                        if (y == previous[i] || LIVE_HEIGHTMAPS[i].isOpaque().test(state)) {
+                            maps[i].update(x, y, z, state);
+                            unresolved &= ~(1 << i);
                         }
                     }
                 }
@@ -860,10 +924,11 @@ public final class WarheadPreparedCommitManager {
         }
 
         private void queueSync(final ServerLevel level, final LevelChunk chunk,
-            final boolean relight, final boolean biomeChanged,
+            final boolean relight, final BitSet biomeSections,
             final Map<Integer, ShortOpenHashSet> sectionChanges,
             final Map<Integer, ShortOpenHashSet> directLightingChanges,
             final boolean forceFullChunk) {
+            boolean biomeChanged = !biomeSections.isEmpty();
             pendingSync++;
             chunkSyncs++;
             changedChunkIds.add(chunk.getPos().pack());
@@ -913,6 +978,7 @@ public final class WarheadPreparedCommitManager {
                     TerrainListener listener = terrainListener;
                     if (listener != null) listener.relit(level, current, sectionChanges.keySet(), biomeChanged);
                     int sent = 0;
+                    ClientboundBlastBiomes biomePacket = null;
                     for (ServerPlayer player : level.getChunkSource().chunkMap
                         .getPlayers(chunk.getPos(), false)) {
                         if (forceFullChunk) {
@@ -940,8 +1006,13 @@ public final class WarheadPreparedCommitManager {
                                 sent++;
                             }
                             if (biomeChanged) {
-                                player.connection.send(ClientboundChunksBiomesPacket.forChunks(
-                                    List.of(current)));
+                                if (ServerPlayNetworking.canSend(player, ClientboundBlastBiomes.TYPE)) {
+                                    if (biomePacket == null) biomePacket = new ClientboundBlastBiomes(
+                                        new ClientboundChunksBiomesPacket.ChunkBiomeData(current), biomeSections);
+                                    ServerPlayNetworking.send(player, biomePacket);
+                                } else {
+                                    player.connection.send(ClientboundChunksBiomesPacket.forChunks(List.of(current)));
+                                }
                                 sent++;
                             }
                         }
@@ -1033,8 +1104,6 @@ public final class WarheadPreparedCommitManager {
             ServerPlayer player = level.getServer().getPlayerList().getPlayer(sourcePlayerId);
             return player != null && player.level() == level ? player : null;
         }
-
-        private Vec3 planCenter() { return plan.center(); }
 
         private CommitSnapshot snapshot(final ServerLevel level) {
             return new CommitSnapshot(true,

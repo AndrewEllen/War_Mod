@@ -99,7 +99,7 @@ public final class WarheadPreparationCoordinator {
                 PreparedImpactSpec terminal = request.impacts().getFirst();
                 recordProgress(level, existing);
                 WarheadLifecycleDiagnostics.planReady(level, existing.id, terminal.impactId(),
-                    existing.compiles.get(terminal.impactId()).statistics, 0);
+                    existing.compiles.get(terminal.impactId()).statistics.snapshot(), 0);
             }
             return existing.handle;
         }
@@ -294,26 +294,35 @@ public final class WarheadPreparationCoordinator {
             compile.inFlightChunks.size(), requirement.footprint().requiredChunkCount());
         return new ConsumedPreparedImpact(preparation.id,
             new PreparedImpactPlan(impactId, spec.target(), requirement.footprint(),
-                available, FINAL_ACTIVATION_TICK, compile.statistics));
+                available, FINAL_ACTIVATION_TICK, compile.statistics.snapshot()));
     }
 
-    /** Drains newly compiled immutable chunks for an impact-sealed commit. */
+    record PreparedBatch(List<PreparedChunkPlan> chunks, PlanStatistics statistics) {
+        private static final PreparedBatch EMPTY = new PreparedBatch(List.of(), PlanStatistics.empty());
+    }
+
     public static synchronized List<PreparedChunkPlan> drainPreparedChunks(
+        final ServerLevel level, final UUID preparationId, final UUID impactId) {
+        return drainPreparedBatch(level, preparationId, impactId).chunks();
+    }
+
+    /** Drain the sealed stream and its cumulative worker statistics atomically. */
+    static synchronized PreparedBatch drainPreparedBatch(
         final ServerLevel level, final UUID preparationId, final UUID impactId) {
         LevelState state = LEVELS.get(level);
         Preparation preparation = state == null ? null
             : state.preparations.get(preparationId);
         ImpactCompile compile = preparation == null ? null
             : preparation.compiles.get(impactId);
-        if (compile == null || !compile.sealed
-            || compile.deliveredChunks.size() == compile.chunks.size()) return List.of();
-        ArrayList<PreparedChunkPlan> drained = new ArrayList<>();
-        for (PreparedChunkPlan chunk : compile.chunks.values()) {
+        if (compile == null || !compile.sealed || compile.pendingDelivery.isEmpty()) return PreparedBatch.EMPTY;
+        ArrayList<PreparedChunkPlan> drained = new ArrayList<>(compile.pendingDelivery.size());
+        for (PreparedChunkPlan chunk : compile.pendingDelivery) {
             if (compile.deliveredChunks.add(chunk.chunk().pack())) drained.add(chunk);
         }
+        compile.pendingDelivery.clear();
         drained.sort(Comparator.comparingInt(PreparedChunkPlan::activationTick)
             .thenComparingLong(chunk -> chunk.chunk().pack()));
-        return List.copyOf(drained);
+        return new PreparedBatch(List.copyOf(drained), compile.statistics.snapshot());
     }
 
     /**
@@ -356,7 +365,7 @@ public final class WarheadPreparationCoordinator {
                 compile.fallbackChunks.remove(packed);
                 compile.fallbackAttempts.remove(packed);
                 compile.chunks.put(packed, plan);
-                compile.statistics = compile.statistics.add(
+                compile.statistics.add(
                     WarheadPlanCompiler.statistics(plan));
                 if (compile.deliveredChunks.add(packed)) completed.add(plan);
                 WarheadLifecycleDiagnostics.chunkPrepared(level, impactId);
@@ -577,6 +586,7 @@ public final class WarheadPreparationCoordinator {
             preparation.inFlight++;
             long generation = preparation.generation;
             COMPILER.execute(() -> {
+                if (generation != preparation.generation) return;
                 long compileStarted = WarModPerformanceDiagnostics.begin();
                 try {
                     snapshot.preflight();
@@ -624,8 +634,9 @@ public final class WarheadPreparationCoordinator {
                     continue;
                 }
                 compile.chunks.put(result.packedChunk, result.plan);
+                if (compile.sealed) compile.pendingDelivery.add(result.plan);
                 WarheadLifecycleDiagnostics.chunkPrepared(level, result.impactId);
-                compile.statistics = compile.statistics.add(result.statistics);
+                compile.statistics.add(result.statistics);
             }
             publishIfComplete(level, state, preparation);
         }
@@ -664,7 +675,7 @@ public final class WarheadPreparationCoordinator {
             if (complete && !compile.readyReported) {
                 compile.readyReported = true;
                 WarheadLifecycleDiagnostics.planReady(level, preparation.id,
-                    requirement.impact().impactId(), compile.statistics,
+                    requirement.impact().impactId(), compile.statistics.snapshot(),
                     snapshotBytes(preparation));
             }
             if (!complete || compile.sealed
@@ -672,7 +683,7 @@ public final class WarheadPreparationCoordinator {
             preparation.readyPlans.put(requirement.impact().impactId(), new PreparedImpactPlan(
                 requirement.impact().impactId(), requirement.impact().target(),
                 requirement.footprint(), compile.chunks, FINAL_ACTIVATION_TICK,
-                compile.statistics));
+                compile.statistics.snapshot()));
         }
         if (!allComplete) return;
         preparation.published = true;
@@ -914,7 +925,7 @@ public final class WarheadPreparationCoordinator {
         private PreparationState state = PreparationState.REQUESTED;
         private long expectedImpactTick;
         private long expiresAt;
-        private long generation;
+        private volatile long generation;
         private int snapshotCursor;
         private int inFlight;
         private int activeCommits;
@@ -952,7 +963,7 @@ public final class WarheadPreparationCoordinator {
             readyPlans.remove(old.impactId());
             readyPlans.put(next.impactId(), new PreparedImpactPlan(next.impactId(),
                 next.target(), previous.footprint(), compiled.chunks, FINAL_ACTIVATION_TICK,
-                compiled.statistics));
+                compiled.statistics.snapshot()));
             requirements = List.of(new WarheadSnapshotRequirement(next, previous.footprint()));
             request = revised;
             expectedImpactTick = revised.expectedImpactTick();
@@ -974,15 +985,17 @@ public final class WarheadPreparationCoordinator {
             for (WarheadSnapshotRequirement requirement : requirements) {
                 union.addAll(requirement.footprint().requiredChunks());
             }
-            ArrayList<Long> ordered = new ArrayList<>(union.size());
-            for (long packed : union) ordered.add(packed);
-            ordered.sort(Comparator.comparingInt((Long packed) -> minimumActivationTick(
-                requirements, ChunkPos.unpack(packed.longValue())))
-                .thenComparingDouble(packed -> minimumDistanceSqr(
-                    requirements, ChunkPos.unpack(packed.longValue())))
-                .thenComparingLong(Long::longValue));
+            record Priority(long packed, int activation, double distance) {}
+            var ordered = new ArrayList<Priority>(union.size());
+            for (long packed : union) {
+                ChunkPos pos = ChunkPos.unpack(packed);
+                ordered.add(new Priority(packed, minimumActivationTick(requirements, pos),
+                    minimumDistanceSqr(requirements, pos)));
+            }
+            ordered.sort(Comparator.comparingInt(Priority::activation)
+                .thenComparingDouble(Priority::distance).thenComparingLong(Priority::packed));
             snapshotOrder = new LongArrayList(ordered.size());
-            for (long packed : ordered) snapshotOrder.add(packed);
+            for (Priority chunk : ordered) snapshotOrder.add(chunk.packed());
             snapshots.keySet().removeIf(packed -> {
                 if (!union.contains((long)packed)) return true;
                 WarheadChunkSnapshot snapshot = snapshots.get((long)packed);
@@ -1085,18 +1098,13 @@ public final class WarheadPreparationCoordinator {
         private final LongOpenHashSet deliveredChunks = new LongOpenHashSet();
         private final LongOpenHashSet fallbackChunks = new LongOpenHashSet();
         private final Long2IntOpenHashMap fallbackAttempts = new Long2IntOpenHashMap();
-        private PlanStatistics statistics = PlanStatistics.empty();
+        private final PlanStatistics.Accumulator statistics = new PlanStatistics.Accumulator();
+        private final ArrayList<PreparedChunkPlan> pendingDelivery = new ArrayList<>();
         private boolean sealed;
         private boolean readyReported;
         private boolean failed;
         private Throwable failure;
 
-        private void recalculateStatistics() {
-            statistics = PlanStatistics.empty();
-            for (PreparedChunkPlan plan : chunks.values()) {
-                statistics = statistics.add(WarheadPlanCompiler.statistics(plan));
-            }
-        }
     }
 
     private static final class Handle implements WarheadPreparationHandle {

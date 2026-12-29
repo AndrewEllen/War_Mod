@@ -1,6 +1,5 @@
 package com.andye.warmod.warhead;
 
-import it.unimi.dsi.fastutil.longs.Long2IntMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.util.ArrayList;
 import java.util.List;
@@ -89,7 +88,8 @@ final class WarheadWorldSnapshotter {
                  * vertical-only and biome-only work never invokes that derivation. */
                 oceanTopY[column] = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR,
                     localX, localZ);
-                if (surfaceSupportY != null) {
+                // Only the two-column border contributes to the detached halo.
+                if (surfaceSupportY != null && (localX < 2 || localX >= 14 || localZ < 2 || localZ >= 14)) {
                     surfaceSupportY[column] = terrainSupportY(chunk, localX, localZ,
                         oceanTopY[column], minimumBuildY, metadata);
                 }
@@ -167,26 +167,19 @@ final class WarheadWorldSnapshotter {
                 packed.bitsPerEntry(), storage));
             sectionCoverage[index] = WarheadSectionCoverage.CAPTURED_PACKED.wireId();
         }
-        Long2IntOpenHashMap halo = new Long2IntOpenHashMap();
+        Long2IntOpenHashMap halo = new Long2IntOpenHashMap(surfaceSupportY == null ? 0 : 128 * (HALO_BELOW_SURFACE_TOP + HALO_ABOVE_SURFACE_TOP + 1));
         halo.defaultReturnValue(-1);
         if ((features & WarheadSnapshotFeatures.SURFACE) != 0) {
             if (!surfaceHaloReady(level, position)) return null;
             captureSurfaceHalo(level, position, surfaceSupportY,
                 metadata.airStateId(), halo);
         }
-        long[] haloPositions = new long[halo.size()];
-        int[] haloStateIds = new int[halo.size()];
-        int haloIndex = 0;
-        for (Long2IntMap.Entry entry : halo.long2IntEntrySet()) {
-            haloPositions[haloIndex] = entry.getLongKey();
-            haloStateIds[haloIndex++] = entry.getIntValue();
-        }
         if (startingRevision != revisions.war_mod$getChunkRevision()) return null;
         return new WarheadChunkSnapshot(position, startingRevision, minimumSectionY,
             sectionRevisions, minimumBuildY, maximumBuildY,
             craterMinimumY, craterMaximumY, features, motionTopY, oceanTopY,
             metadata, packedSections, sectionCoverage, requiredFeaturesBySection,
-            haloPositions, haloStateIds);
+            halo);
     }
 
     static int requiredFeatures(final ChunkPos chunk,
@@ -293,9 +286,17 @@ final class WarheadWorldSnapshotter {
         if (neighbour == null) return;
         int minimumBuildY = level.dimensionType().minY();
         int maximumBuildY = minimumBuildY + level.dimensionType().height() - 1;
+        // At most two support heights per border column. Read their overlap once.
+        if (surfaceTopY.length == 2 && surfaceTopY[0] > surfaceTopY[1]) {
+            int first = surfaceTopY[0];
+            surfaceTopY[0] = surfaceTopY[1];
+            surfaceTopY[1] = first;
+        }
+        int nextY = Integer.MIN_VALUE;
         for (int topY : surfaceTopY) {
-            int minimumY = topY - HALO_BELOW_SURFACE_TOP;
+            int minimumY = Math.max(nextY, topY - HALO_BELOW_SURFACE_TOP);
             int maximumY = topY + HALO_ABOVE_SURFACE_TOP;
+            nextY = maximumY + 1;
             for (int y = minimumY; y <= maximumY; y++) {
                 int stateId = airStateId;
                 if (y >= minimumBuildY && y <= maximumBuildY) {

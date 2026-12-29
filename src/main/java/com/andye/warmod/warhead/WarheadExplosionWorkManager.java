@@ -255,6 +255,14 @@ public final class WarheadExplosionWorkManager {
 		if (before.equals(replacement)) return false;
 		FastExplosion explosion = new FastExplosion(level, source, center,
 			Math.max(1.0F, blastRadius));
+		return applyPreparedSemanticMutation(level, position, before, explosion, replacement);
+	}
+
+	// The commit loop has just read the live state. Reuse the immutable
+	// explosion context within this section, but run every block callback.
+	static boolean applyPreparedSemanticMutation(final ServerLevel level, final BlockPos position,
+		final BlockState before, final FastExplosion explosion, final BlockState replacement) {
+		if (before.equals(replacement)) return false;
 		before.onExplosionHit(level, position, explosion, (stack, dropPosition) -> { });
 		BlockState after = level.getBlockState(position);
 		if (!after.equals(before)) return true;
@@ -1701,14 +1709,14 @@ public final class WarheadExplosionWorkManager {
 		}
 	}
 
-	private static final class FastExplosion implements Explosion {
+	static final class FastExplosion implements Explosion {
 		private final ServerLevel level;
 		private final @Nullable Entity source;
 		private final Vec3 center;
 		private final float radius;
 		private final DamageSource damageSource;
 
-		private FastExplosion(final ServerLevel level, final @Nullable Entity source, final Vec3 center, final float radius) {
+		FastExplosion(final ServerLevel level, final @Nullable Entity source, final Vec3 center, final float radius) {
 			this.level = level;
 			this.source = source;
 			this.center = center;

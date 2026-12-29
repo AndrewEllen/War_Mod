@@ -6,7 +6,6 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.QuartPos;
@@ -41,7 +40,7 @@ final class WarheadPlanCompiler {
             compileVertical(impact, footprint, snapshot, palette, builders);
         }
         if (snapshot.hasFeature(WarheadSnapshotFeatures.BIOMES)) {
-            compileBiomes(impact, footprint, snapshot, builders);
+            builders.biomes = compileBiomes(impact, footprint, snapshot);
         }
         int activationTick = radialActivationTick(impact.target(),
             footprint.maximumMutationRadius(), chunk);
@@ -49,20 +48,19 @@ final class WarheadPlanCompiler {
     }
 
     static PlanStatistics statistics(final PreparedChunkPlan plan) {
-        long sections = plan.blockSections().stream().filter(section -> section.mutationCount() > 0).count();
-        long blocks = plan.blockSections().stream().mapToLong(PreparedSectionPlan::mutationCount).sum();
-        long biomeQuarts = plan.biomeSections().stream()
-            .mapToLong(section -> Long.bitCount(section.quartMask())).sum();
-        long semantic = plan.blockSections().stream()
-            .mapToLong(section -> section.semanticMaskUnsafe().cardinality()).sum();
+        long sections = 0, blocks = 0, biomeQuarts = 0, semantic = 0;
+        for (PreparedBiomeSectionPlan biome : plan.biomeSections()) biomeQuarts += Long.bitCount(biome.quartMask());
         long[] categoryCounts = new long[WarheadMutationCategory.values().length];
-        HashMap<Integer, Long> histogram = new HashMap<>();
+        var histogram = new Int2LongOpenHashMap();
         for (PreparedSectionPlan section : plan.blockSections()) {
+            if (section.mutationCount() > 0) sections++;
+            blocks += section.mutationCount();
+            semantic += section.semanticMaskUnsafe().cardinality();
             byte[] categories = section.mutationCategoriesUnsafe();
             int[] replacements = section.finalStateIdsUnsafe();
             for (int index = 0; index < section.mutationCount(); index++) {
                 categoryCounts[Byte.toUnsignedInt(categories[index])]++;
-                histogram.merge(replacements[index], 1L, Long::sum);
+                histogram.addTo(replacements[index], 1L);
             }
         }
         MutationCategoryCounts categorized = new MutationCategoryCounts(
@@ -110,15 +108,15 @@ final class WarheadPlanCompiler {
                 if (topY < bottomY) continue;
                 for (int y = topY; y >= bottomY; y--) {
                     if (!snapshot.containsCraterY(y)) continue;
-                    int flags = snapshot.craterFlags(localX, y, localZ);
+                    int expected = snapshot.craterStateId(localX, y, localZ);
+                    int flags = snapshot.craterFlags(localX, y, localZ, expected);
                     if ((flags & WarheadSnapshotFlags.AIR) != 0
                         && (flags & WarheadSnapshotFlags.FLUID) == 0) continue;
                     if ((flags & WarheadSnapshotFlags.INDESTRUCTIBLE) != 0) continue;
                     double normalized = NuclearCraterPolicy.normalized(profile, column,
                         y - centerY);
                     if (!NuclearCraterPolicy.acceptsResistance(profile, normalized,
-                        snapshot.craterResistance(localX, y, localZ))) continue;
-                    int expected = snapshot.craterStateId(localX, y, localZ);
+                        snapshot.craterResistance(localX, y, localZ, expected))) continue;
                     int replacement = y == bottomY
                         ? craterFire ? palette.magma()
                             : NuclearCraterPolicy.shellReplacement(profile, impact, palette,
@@ -342,13 +340,22 @@ final class WarheadPlanCompiler {
         return NuclearCraterPolicy.ownsCell(profile, center, x, y, z);
     }
 
-    private static void compileBiomes(final PreparedImpactSpec impact,
-        final WarheadFootprint footprint, final WarheadChunkSnapshot snapshot,
-        final Builders builders) {
+    /** Sixteen block columns share one biome X/Z lane. Merge only touching
+     * quart ranges, so an overhang or a cliff cannot fill a gap in the dome. */
+    static List<PreparedBiomeSectionPlan> compileBiomes(final PreparedImpactSpec impact,
+        final WarheadFootprint footprint, final WarheadChunkSnapshot snapshot) {
         int baseX = snapshot.chunk().getMinBlockX();
         int baseZ = snapshot.chunk().getMinBlockZ();
-        for (int localZ = 0; localZ < 16; localZ++) {
-            for (int localX = 0; localX < 16; localX++) {
+        int minQuart = Math.ceilDiv(snapshot.minimumBuildY(), 4);
+        int maxQuart = Math.floorDiv(snapshot.maximumBuildY(), 4);
+        if (minQuart > maxQuart) return List.of();
+        int baseSection = minQuart >> 2;
+        long[] masks = new long[(maxQuart >> 2) - baseSection + 1];
+        for (int lane = 0; lane < 16; lane++) {
+            int first = Integer.MAX_VALUE, last = Integer.MIN_VALUE;
+            for (int i = 0; i < 16; i++) {
+                int localX = (lane & 3) * 4 + (i & 3);
+                int localZ = (lane & 12) + (i >> 2);
                 int worldX = baseX + localX;
                 int worldZ = baseZ + localZ;
                 double dx = worldX + 0.5 - impact.target().x;
@@ -363,19 +370,34 @@ final class WarheadPlanCompiler {
                 if (verticalHeight < 0) continue;
                 int surfaceY = snapshot.biomeSurfaceY(localZ * 16 + localX);
                 if (surfaceY < snapshot.minimumBuildY()) continue;
-                int minimumQuartY = QuartPos.fromBlock(surfaceY + NuclearBiomeDome.BOTTOM_OFFSET);
-                int maximumQuartY = QuartPos.fromBlock(surfaceY + verticalHeight);
-                int localQuartX = QuartPos.fromBlock(worldX) & 3;
-                int localQuartZ = QuartPos.fromBlock(worldZ) & 3;
-                for (int quartY = minimumQuartY; quartY <= maximumQuartY; quartY++) {
-                    int blockY = QuartPos.toBlock(quartY);
-                    if (blockY < snapshot.minimumBuildY() || blockY > snapshot.maximumBuildY()) continue;
-                    int sectionY = SectionPos.blockToSectionCoord(blockY);
-                    int bit = (quartY & 3) * 16 + localQuartZ * 4 + localQuartX;
-                    builders.biomeMasks.put(sectionY,
-                        builders.biomeMasks.get(sectionY) | (1L << bit));
+                int lo = Math.max(minQuart, QuartPos.fromBlock(surfaceY + NuclearBiomeDome.BOTTOM_OFFSET));
+                int hi = Math.min(maxQuart, QuartPos.fromBlock(surfaceY + verticalHeight));
+                if (lo > hi) continue;
+                if (first <= last && (lo > last + 1 || hi < first - 1)) {
+                    addBiomeRange(masks, baseSection, lane, first, last);
+                    first = lo;
+                    last = hi;
+                } else {
+                    first = Math.min(first, lo);
+                    last = Math.max(last, hi);
                 }
             }
+            if (first <= last) addBiomeRange(masks, baseSection, lane, first, last);
+        }
+        var result = new ArrayList<PreparedBiomeSectionPlan>();
+        for (int i = 0; i < masks.length; i++) {
+            if (masks[i] != 0) result.add(new PreparedBiomeSectionPlan(baseSection + i, masks[i]));
+        }
+        return result;
+    }
+
+    private static void addBiomeRange(long[] masks, int baseSection, int lane, int lo, int hi) {
+        // Each section has four Y slices, with one bit per horizontal lane.
+        long column = 0x0001000100010001L << lane;
+        for (int section = lo >> 2; section <= hi >> 2; section++) {
+            int start = Math.max(0, lo - section * 4);
+            int end = Math.min(3, hi - section * 4);
+            masks[section - baseSection] |= column & (-1L << (16 * start)) & (-1L >>> (16 * (3 - end)));
         }
     }
 
@@ -492,7 +514,7 @@ final class WarheadPlanCompiler {
         private final WarheadChunkSnapshot snapshot;
         private final Long2ObjectOpenHashMap<SectionBuilder> sections =
             new Long2ObjectOpenHashMap<>();
-        private final Int2LongOpenHashMap biomeMasks = new Int2LongOpenHashMap();
+        private List<PreparedBiomeSectionPlan> biomes = List.of();
         private final ArrayList<BlockPos> flash = new ArrayList<>();
         private final ArrayList<PreparedChunkPlan.TreeSite> trees = new ArrayList<>();
         private final ArrayList<PreparedChunkPlan.ScorchSite> clay = new ArrayList<>();
@@ -550,13 +572,6 @@ final class WarheadPlanCompiler {
             for (SectionBuilder section : sections.values()) blockSections.add(section.finish());
             blockSections.sort(Comparator.comparing(PreparedSectionPlan::phase)
                 .thenComparingInt(PreparedSectionPlan::sectionY));
-            ArrayList<PreparedBiomeSectionPlan> biomes = new ArrayList<>(biomeMasks.size());
-            for (var entry : biomeMasks.int2LongEntrySet()) {
-                if (entry.getLongValue() != 0L) {
-                    biomes.add(new PreparedBiomeSectionPlan(entry.getIntKey(), entry.getLongValue()));
-                }
-            }
-            biomes.sort(Comparator.comparingInt(PreparedBiomeSectionPlan::sectionY));
             int[] columns = changedColumns.stream().toArray();
             long mutations = blockSections.stream().mapToLong(PreparedSectionPlan::mutationCount).sum();
             // A horizontal slice through a large base must not monopolise the flash.
@@ -582,11 +597,8 @@ final class WarheadPlanCompiler {
         private final int sectionY;
         private final long sourceRevision;
         private final PreparedMutationPhase phase;
-        private final IntArrayList indices = new IntArrayList();
-        private final IntArrayList expected = new IntArrayList();
-        private final IntArrayList replacements = new IntArrayList();
-        private final it.unimi.dsi.fastutil.bytes.ByteArrayList categories =
-            new it.unimi.dsi.fastutil.bytes.ByteArrayList();
+        private final IntArrayList indices, expected, replacements;
+        private final it.unimi.dsi.fastutil.bytes.ByteArrayList categories;
         private final BitSet used = new BitSet(4096);
         private final BitSet semantic = new BitSet();
         private final BitSet survival = new BitSet();
@@ -597,6 +609,13 @@ final class WarheadPlanCompiler {
             this.sectionY = sectionY;
             this.sourceRevision = sourceRevision;
             this.phase = phase;
+            // Crater sections often fill completely. Grow by powers of two
+            // so a full 16-cube can hand its backing arrays straight to the plan.
+            int size = phase == PreparedMutationPhase.IMMEDIATE_CRATER ? 512 : 32;
+            indices = new IntArrayList(size);
+            expected = new IntArrayList(size);
+            replacements = new IntArrayList(size);
+            categories = new it.unimi.dsi.fastutil.bytes.ByteArrayList(size);
         }
 
         private boolean add(final int localIndex, final int expectedState,
@@ -606,6 +625,13 @@ final class WarheadPlanCompiler {
             if (used.get(localIndex)) return false;
             used.set(localIndex);
             int planIndex = indices.size();
+            if (planIndex == indices.elements().length) {
+                int capacity = planIndex * 2;
+                indices.ensureCapacity(capacity);
+                expected.ensureCapacity(capacity);
+                replacements.ensureCapacity(capacity);
+                categories.ensureCapacity(capacity);
+            }
             indices.add(localIndex);
             expected.add(expectedState);
             replacements.add(replacement);
@@ -617,9 +643,12 @@ final class WarheadPlanCompiler {
         }
 
         private PreparedSectionPlan finish() {
-            return new PreparedSectionPlan(sectionY, sourceRevision, phase,
-                indices.toIntArray(), expected.toIntArray(), replacements.toIntArray(),
-                categories.toByteArray(), semantic, survival, supportCheck);
+            boolean exact = indices.size() == indices.elements().length;
+            return PreparedSectionPlan.takeOwnership(sectionY, sourceRevision, phase,
+                exact ? indices.elements() : indices.toIntArray(),
+                exact ? expected.elements() : expected.toIntArray(),
+                exact ? replacements.elements() : replacements.toIntArray(),
+                exact ? categories.elements() : categories.toByteArray(), semantic, survival, supportCheck);
         }
     }
 }
