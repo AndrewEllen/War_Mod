@@ -167,19 +167,36 @@ final class WarheadWorldSnapshotter {
                 packed.bitsPerEntry(), storage));
             sectionCoverage[index] = WarheadSectionCoverage.CAPTURED_PACKED.wireId();
         }
-        Long2IntOpenHashMap halo = new Long2IntOpenHashMap(surfaceSupportY == null ? 0 : 128 * (HALO_BELOW_SURFACE_TOP + HALO_ABOVE_SURFACE_TOP + 1));
-        halo.defaultReturnValue(-1);
-        if ((features & WarheadSnapshotFeatures.SURFACE) != 0) {
-            if (!surfaceHaloReady(level, position)) return null;
-            captureSurfaceHalo(level, position, surfaceSupportY,
-                metadata.airStateId(), halo);
+        var halo = new Long2IntOpenHashMap(surfaceSupportY == null ? 0 : 576);
+        WarheadSnapshotSources sources;
+        if (surfaceSupportY == null) {
+            sources = WarheadSnapshotSources.capture(revisions);
+        } else {
+            int x = position.x(), z = position.z();
+            var cache = level.getChunkSource();
+            LevelChunk west = cache.getChunkNow(x - 1, z);
+            LevelChunk east = cache.getChunkNow(x + 1, z);
+            LevelChunk north = cache.getChunkNow(x, z - 1);
+            LevelChunk south = cache.getChunkNow(x, z + 1);
+            sources = WarheadSnapshotSources.capture(revisions, source(west), source(east),
+                source(north), source(south));
+            if (sources == null) return null;
+            WarheadSurfaceHalo.visit(position, surfaceSupportY, minimumBuildY, maximumBuildY,
+                (blockX, y, blockZ) -> {
+                    LevelChunk neighbour = (blockX >> 4) < x ? west : (blockX >> 4) > x
+                        ? east : (blockZ >> 4) < z ? north : south;
+                    var section = neighbour.getSection(level.getSectionIndex(y));
+                    halo.put(BlockPos.asLong(blockX, y, blockZ), Block.getId(
+                        section.getBlockState(blockX & 15, y & 15, blockZ & 15)));
+                });
         }
-        if (startingRevision != revisions.war_mod$getChunkRevision()) return null;
+        if (startingRevision != revisions.war_mod$getChunkRevision()
+            || !sources.current(position, (x, z) -> loadedSource(level, x, z))) return null;
         return new WarheadChunkSnapshot(position, startingRevision, minimumSectionY,
             sectionRevisions, minimumBuildY, maximumBuildY,
             craterMinimumY, craterMaximumY, features, motionTopY, oceanTopY,
             metadata, packedSections, sectionCoverage, requiredFeaturesBySection,
-            halo);
+            halo, sources);
     }
 
     static int requiredFeatures(final ChunkPos chunk,
@@ -214,7 +231,7 @@ final class WarheadWorldSnapshotter {
             chunk.x(), chunk.z(), impact.target().x, impact.target().z, radius + 1.0);
     }
 
-    private static int[] requiredCraterBand(final ChunkPos chunk,
+    static int[] requiredCraterBand(final ChunkPos chunk,
         final List<WarheadSnapshotRequirement> requirements,
         final int minimumBuildY, final int maximumBuildY) {
         int minimum = Integer.MAX_VALUE;
@@ -248,67 +265,12 @@ final class WarheadWorldSnapshotter {
         }
     }
 
-    /** Copies only the two-cell X/Z border needed for worker-side exposure and water checks. */
-    private static void captureSurfaceHalo(final ServerLevel level, final ChunkPos chunk,
-        final int[] surfaceTopY, final int airStateId,
-        final Long2IntOpenHashMap destination) {
-        int baseX = chunk.getMinBlockX();
-        int baseZ = chunk.getMinBlockZ();
-        for (int localZ = 0; localZ < 16; localZ++) {
-            int row = localZ * 16;
-            copyHaloColumn(level, baseX - 1, baseZ + localZ,
-                airStateId, destination, surfaceTopY[row], surfaceTopY[row + 1]);
-            copyHaloColumn(level, baseX - 2, baseZ + localZ,
-                airStateId, destination, surfaceTopY[row]);
-            copyHaloColumn(level, baseX + 16, baseZ + localZ,
-                airStateId, destination, surfaceTopY[row + 15], surfaceTopY[row + 14]);
-            copyHaloColumn(level, baseX + 17, baseZ + localZ,
-                airStateId, destination, surfaceTopY[row + 15]);
-        }
-        for (int localX = 0; localX < 16; localX++) {
-            copyHaloColumn(level, baseX + localX, baseZ - 1,
-                airStateId, destination, surfaceTopY[localX], surfaceTopY[16 + localX]);
-            copyHaloColumn(level, baseX + localX, baseZ - 2,
-                airStateId, destination, surfaceTopY[localX]);
-            copyHaloColumn(level, baseX + localX, baseZ + 16,
-                airStateId, destination, surfaceTopY[15 * 16 + localX],
-                surfaceTopY[14 * 16 + localX]);
-            copyHaloColumn(level, baseX + localX, baseZ + 17,
-                airStateId, destination, surfaceTopY[15 * 16 + localX]);
-        }
+    static WarheadChunkRevisionAccess loadedSource(ServerLevel level, int x, int z) {
+        return source(level.getChunkSource().getChunkNow(x, z));
     }
 
-    private static void copyHaloColumn(final ServerLevel level, final int worldX,
-        final int worldZ, final int airStateId,
-        final Long2IntOpenHashMap destination, final int... surfaceTopY) {
-        LevelChunk neighbour = level.getChunkSource().getChunkNow(
-            Math.floorDiv(worldX, 16), Math.floorDiv(worldZ, 16));
-        if (neighbour == null) return;
-        int minimumBuildY = level.dimensionType().minY();
-        int maximumBuildY = minimumBuildY + level.dimensionType().height() - 1;
-        // At most two support heights per border column. Read their overlap once.
-        if (surfaceTopY.length == 2 && surfaceTopY[0] > surfaceTopY[1]) {
-            int first = surfaceTopY[0];
-            surfaceTopY[0] = surfaceTopY[1];
-            surfaceTopY[1] = first;
-        }
-        int nextY = Integer.MIN_VALUE;
-        for (int topY : surfaceTopY) {
-            int minimumY = Math.max(nextY, topY - HALO_BELOW_SURFACE_TOP);
-            int maximumY = topY + HALO_ABOVE_SURFACE_TOP;
-            nextY = maximumY + 1;
-            for (int y = minimumY; y <= maximumY; y++) {
-                int stateId = airStateId;
-                if (y >= minimumBuildY && y <= maximumBuildY) {
-                    int sectionIndex = level.getSectionIndex(y);
-                    if (sectionIndex >= 0 && sectionIndex < neighbour.getSectionsCount()) {
-                        stateId = Block.getId(neighbour.getSection(sectionIndex).getBlockState(
-                            worldX & 15, y & 15, worldZ & 15));
-                    }
-                }
-                destination.put(BlockPos.asLong(worldX, y, worldZ), stateId);
-            }
-        }
+    private static WarheadChunkRevisionAccess source(LevelChunk chunk) {
+        return (WarheadChunkRevisionAccess)(Object)chunk;
     }
 
     /** Exact surface-domain support policy. This is intentionally never called
@@ -332,15 +294,5 @@ final class WarheadWorldSnapshotter {
             }
         }
         return minimumBuildY - 1;
-    }
-
-    /** Surface derivation owns a two-cell X/Z read halo. Never compile from a
-     * partial halo: a lease must make every cardinal neighbour resident first. */
-    private static boolean surfaceHaloReady(final ServerLevel level,
-        final ChunkPos chunk) {
-        return level.getChunkSource().getChunkNow(chunk.x() - 1, chunk.z()) != null
-            && level.getChunkSource().getChunkNow(chunk.x() + 1, chunk.z()) != null
-            && level.getChunkSource().getChunkNow(chunk.x(), chunk.z() - 1) != null
-            && level.getChunkSource().getChunkNow(chunk.x(), chunk.z() + 1) != null;
     }
 }

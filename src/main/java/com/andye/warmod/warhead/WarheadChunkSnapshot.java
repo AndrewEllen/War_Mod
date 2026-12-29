@@ -19,6 +19,7 @@ final class WarheadChunkSnapshot {
 
     private final ChunkPos chunk;
     private final long chunkRevision;
+    private final WarheadSnapshotSources sources;
     private final int minimumSectionY;
     private final long[] sectionRevisions;
     private final int minimumBuildY;
@@ -83,6 +84,7 @@ final class WarheadChunkSnapshot {
         this.motionTopY = motionTopY.clone();
         this.oceanTopY = terrainSurfaceY.clone();
         this.metadata = null;
+        this.sources = null;
         this.packedSections = new Int2ObjectOpenHashMap<>();
         this.sectionCoverage = new byte[sectionRevisions.length];
         java.util.Arrays.fill(this.sectionCoverage,
@@ -117,7 +119,7 @@ final class WarheadChunkSnapshot {
         final long[] haloPositions, final int[] haloStateIds) {
         this(chunk, chunkRevision, minimumSectionY, sectionRevisions, minimumBuildY, maximumBuildY,
             craterMinimumY, craterMaximumY, features, motionTopY, oceanTopY, metadata,
-            packedSections, sectionCoverage, requiredFeaturesBySection, halo(haloPositions, haloStateIds));
+            packedSections, sectionCoverage, requiredFeaturesBySection, halo(haloPositions, haloStateIds), null);
     }
 
     private static Long2IntOpenHashMap halo(long[] positions, int[] states) {
@@ -138,7 +140,7 @@ final class WarheadChunkSnapshot {
         final WarheadStateMetadata metadata,
         final List<WarheadPackedSection> packedSections,
         final byte[] sectionCoverage, final int[] requiredFeaturesBySection,
-        final Long2IntOpenHashMap halo) {
+        final Long2IntOpenHashMap halo, final WarheadSnapshotSources sources) {
         if (chunk == null || sectionRevisions == null || motionTopY.length != 256
             || oceanTopY.length != 256 || metadata == null || packedSections == null
             || sectionCoverage == null || requiredFeaturesBySection == null
@@ -159,6 +161,7 @@ final class WarheadChunkSnapshot {
         this.motionTopY = motionTopY.clone();
         this.oceanTopY = oceanTopY.clone();
         this.metadata = metadata;
+        this.sources = sources;
         this.packedSections = new Int2ObjectOpenHashMap<>();
         for (WarheadPackedSection section : packedSections) {
             this.packedSections.put(section.sectionY(), section);
@@ -167,6 +170,15 @@ final class WarheadChunkSnapshot {
         this.requiredFeaturesBySection = requiredFeaturesBySection.clone();
         this.haloStateIds = halo;
         this.haloStateIds.defaultReturnValue(-1);
+    }
+
+    boolean reusableFor(final List<WarheadSnapshotRequirement> requirements,
+        final WarheadStateMetadata currentMetadata, final WarheadSnapshotSources.Lookup chunks) {
+        if (sources == null || metadata != currentMetadata) return false;
+        int needed = WarheadWorldSnapshotter.requiredFeatures(chunk, requirements);
+        int[] band = WarheadWorldSnapshotter.requiredCraterBand(chunk, requirements,
+            minimumBuildY, maximumBuildY);
+        return covers(needed, band[0], band[1]) && sources.current(chunk, chunks);
     }
 
     ChunkPos chunk() { return chunk; }
@@ -304,45 +316,13 @@ final class WarheadChunkSnapshot {
     }
 
     private void requireSurfaceHaloCoverage() {
-        int belowTop = SURFACE_SUPPORT_DESCENT + SURFACE_LAYERS - 1;
-        int baseX = chunk.getMinBlockX();
-        int baseZ = chunk.getMinBlockZ();
-        for (int localZ = 0; localZ < 16; localZ++) {
-            int row = localZ * 16;
-            requireHaloColumn(baseX - 1, baseZ + localZ, belowTop,
-                terrainSurfaceY[row], terrainSurfaceY[row + 1]);
-            requireHaloColumn(baseX - 2, baseZ + localZ, belowTop,
-                terrainSurfaceY[row]);
-            requireHaloColumn(baseX + 16, baseZ + localZ,
-                belowTop, terrainSurfaceY[row + 15], terrainSurfaceY[row + 14]);
-            requireHaloColumn(baseX + 17, baseZ + localZ,
-                belowTop, terrainSurfaceY[row + 15]);
-        }
-        for (int localX = 0; localX < 16; localX++) {
-            requireHaloColumn(baseX + localX, baseZ - 1, belowTop,
-                terrainSurfaceY[localX], terrainSurfaceY[16 + localX]);
-            requireHaloColumn(baseX + localX, baseZ - 2, belowTop,
-                terrainSurfaceY[localX]);
-            requireHaloColumn(baseX + localX, baseZ + 16,
-                belowTop, terrainSurfaceY[15 * 16 + localX],
-                terrainSurfaceY[14 * 16 + localX]);
-            requireHaloColumn(baseX + localX, baseZ + 17,
-                belowTop, terrainSurfaceY[15 * 16 + localX]);
-        }
-    }
-
-    private void requireHaloColumn(final int worldX, final int worldZ,
-        final int belowTop, final int... surfaceTopY) {
-        for (int topY : surfaceTopY) {
-            for (int y = topY - belowTop; y <= topY + 2; y++) {
-                if (y < minimumBuildY || y > maximumBuildY) continue;
-                if (!haloStateIds.containsKey(BlockPos.asLong(worldX, y, worldZ))) {
-                    throw new WarheadSnapshotIncompleteException(chunk,
-                        Math.floorDiv(y, 16), WarheadSnapshotFeatures.SURFACE,
-                        WarheadSectionCoverage.NOT_CAPTURED);
+        WarheadSurfaceHalo.visit(chunk, terrainSurfaceY, minimumBuildY, maximumBuildY,
+            (x, y, z) -> {
+                if (!haloStateIds.containsKey(BlockPos.asLong(x, y, z))) {
+                    throw new WarheadSnapshotIncompleteException(chunk, Math.floorDiv(y, 16),
+                        WarheadSnapshotFeatures.SURFACE, WarheadSectionCoverage.NOT_CAPTURED);
                 }
-            }
-        }
+            });
     }
 
     int paleTrim(int stateId) {

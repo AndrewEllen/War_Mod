@@ -31,6 +31,11 @@ public abstract class LevelChunkWarheadRevisionMixin
     }
 
     @Override
+    public long war_mod$getChunkIncarnation() {
+        return war_mod$warheadRevisions.incarnation();
+    }
+
+    @Override
     public long war_mod$getChunkRevision() {
         return war_mod$warheadRevisions.chunkRevision();
     }

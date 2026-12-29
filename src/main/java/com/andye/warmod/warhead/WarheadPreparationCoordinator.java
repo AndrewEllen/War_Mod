@@ -27,9 +27,7 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -545,17 +543,7 @@ public final class WarheadPreparationCoordinator {
         final LevelState state, final Preparation preparation, final long packed) {
         CachedSnapshot cached = state.snapshotCache.get(packed);
         if (cached == null || cached.expiresAt < level.getGameTime()) return null;
-        LevelChunk chunk = level.getChunkSource().getChunkNow(
-            ChunkPos.getX(packed), ChunkPos.getZ(packed));
-        if (chunk == null || ((WarheadChunkRevisionAccess)(Object)chunk)
-            .war_mod$getChunkRevision() != cached.snapshot.chunkRevision()) return null;
-        ChunkPos chunkPosition = ChunkPos.unpack(packed);
-        int[] band = requiredCraterBand(preparation, chunkPosition);
-        int features = WarheadWorldSnapshotter.requiredFeatures(chunkPosition,
-            preparation.requirements);
-        if (!cached.snapshot.covers(features, band[0], band[1])) return null;
-        cached.snapshot.preflightCoverage();
-        return cached.snapshot;
+        return preparation.canReuse(cached.snapshot) ? cached.snapshot : null;
     }
 
     private static void markCoverageFailure(final Preparation preparation,
@@ -699,22 +687,6 @@ public final class WarheadPreparationCoordinator {
         preparation.snapshots.clear();
         preparation.state = preparation.activeCommits > 0
             ? PreparationState.IMPACT_SEALED : PreparationState.READY;
-    }
-
-    private static int[] requiredCraterBand(final Preparation preparation,
-        final ChunkPos chunk) {
-        int minimum = Integer.MAX_VALUE;
-        int maximum = Integer.MIN_VALUE;
-        for (WarheadSnapshotRequirement requirement : preparation.requirements) {
-            PreparedImpactSpec impact = requirement.impact();
-            NuclearTerrainProfile profile = requirement.footprint().terrainProfile();
-            if (!WarheadFootprintCalculator.chunkIntersectsCircle(chunk.x(), chunk.z(),
-                impact.target().x, impact.target().z, profile.horizontalRadius() + 1.0)) continue;
-            int centerY = (int)Math.floor(impact.target().y);
-            minimum = Math.min(minimum, centerY - Mth.ceil(profile.downwardRadius()) - 1);
-            maximum = Math.max(maximum, centerY + Mth.ceil(profile.upwardRadius()) + 1);
-        }
-        return new int[] {minimum, maximum};
     }
 
     private static boolean containsAllRequiredChunks(final ImpactCompile compile,
@@ -971,6 +943,11 @@ public final class WarheadPreparationCoordinator {
             return true;
         }
 
+        private boolean canReuse(final WarheadChunkSnapshot snapshot) {
+            return snapshot.reusableFor(requirements, metadata,
+                (x, z) -> WarheadWorldSnapshotter.loadedSource(handle.level, x, z));
+        }
+
         private void retarget(final WarheadPreparationRequest revised) {
             published = false;
             generation++;
@@ -996,13 +973,10 @@ public final class WarheadPreparationCoordinator {
                 .thenComparingDouble(Priority::distance).thenComparingLong(Priority::packed));
             snapshotOrder = new LongArrayList(ordered.size());
             for (Priority chunk : ordered) snapshotOrder.add(chunk.packed());
-            snapshots.keySet().removeIf(packed -> {
-                if (!union.contains((long)packed)) return true;
-                WarheadChunkSnapshot snapshot = snapshots.get((long)packed);
-                int[] band = requiredCraterBand(this, ChunkPos.unpack((long)packed));
-                return band[1] >= band[0] && (snapshot.craterMinimumY() > band[0]
-                    || snapshot.craterMaximumY() < band[1]);
-            });
+            // Leave invalid entries absent. The normal lease and per-tick budget
+            // control recapture, even when the new footprint is much larger.
+            snapshots.long2ObjectEntrySet().removeIf(entry ->
+                !union.contains(entry.getLongKey()) || !canReuse(entry.getValue()));
             publishedRevisions.clear();
             coverageFailureChunks.clear();
             compiles.clear();
