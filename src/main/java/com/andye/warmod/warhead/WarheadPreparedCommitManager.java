@@ -4,15 +4,17 @@ import com.andye.warmod.scheduler.WarModServerWorkScheduler;
 import java.util.PriorityQueue;
 import com.andye.warmod.WarMod;
 import com.andye.warmod.diagnostics.WarModPerformanceDiagnostics;
+import com.andye.warmod.diagnostics.WarModPerformanceDiagnostics.Gauge;
+import com.andye.warmod.diagnostics.WarModPerformanceDiagnostics.Subsystem;
 import com.andye.warmod.diagnostics.WarheadLifecycleDiagnostics;
 import com.andye.warmod.warhead.network.ClientboundWarheadTerrainCommitPayload;
 import com.andye.warmod.warhead.network.ClientboundBlastBiomes;
+import com.andye.warmod.warhead.network.ClientboundBlastDelta;
 import com.andye.warmod.warhead.obscuration.NuclearTerrainObscurationEmitter;
 import com.andye.warmod.worldgen.ModBiomes;
 import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.shorts.ShortOpenHashSet;
-import it.unimi.dsi.fastutil.shorts.ShortSet;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -939,10 +941,10 @@ public final class WarheadPreparedCommitManager {
             pendingSync++;
             chunkSyncs++;
             changedChunkIds.add(chunk.getPos().pack());
-            long syncStarted = WarModPerformanceDiagnostics.begin();
             WarheadLifecycleDiagnostics.lightingQueued(level, plan.impactId());
             CompletableFuture<?> lightReady;
             ThreadedLevelLightEngine light = level.getChunkSource().getLightEngine();
+            long enqueueStarted = relight ? WarModPerformanceDiagnostics.begin() : 0;
             if (relight) {
                 int directLightChecks = directLightingChanges.values().stream()
                     .mapToInt(ShortOpenHashSet::size).sum();
@@ -978,70 +980,125 @@ public final class WarheadPreparedCommitManager {
             } else {
                 lightReady = CompletableFuture.completedFuture(null);
             }
-            lightReady.whenComplete((ignored, failure) -> level.getServer().execute(() -> {
-                LevelChunk current = level.getChunkSource().getChunkNow(
-                    chunk.getPos().x(), chunk.getPos().z());
-                if (failure == null && current != null) {
-                    TerrainListener listener = terrainListener;
-                    if (listener != null) listener.relit(level, current, sectionChanges.keySet(), biomeChanged);
-                    int sent = 0;
-                    ClientboundBlastBiomes biomePacket = null;
-                    for (ServerPlayer player : level.getChunkSource().chunkMap
-                        .getPlayers(chunk.getPos(), false)) {
-                        if (forceFullChunk) {
-                            player.connection.send(new ClientboundLevelChunkWithLightPacket(
-                                current, level.getChunkSource().getLightEngine(), null, null));
-                            sent++;
-                        } else {
-                            for (Map.Entry<Integer, ShortOpenHashSet> entry
-                                : sectionChanges.entrySet()) {
-                                ShortSet changes = entry.getValue();
-                                if (changes.isEmpty()) continue;
-                                int sectionIndex = level.getSectionIndexFromSectionY(
-                                    entry.getKey());
-                                if (sectionIndex < 0
-                                    || sectionIndex >= current.getSectionsCount()) continue;
-                                player.connection.send(new ClientboundSectionBlocksUpdatePacket(
-                                    SectionPos.of(current.getPos(), entry.getKey()), changes,
-                                    current.getSection(sectionIndex)));
-                                sent++;
-                            }
-                            if (relight) {
-                                player.connection.send(new ClientboundLightUpdatePacket(
-                                    current.getPos(), level.getChunkSource().getLightEngine(),
-                                    null, null));
-                                sent++;
-                            }
-                            if (biomeChanged) {
-                                if (ServerPlayNetworking.canSend(player, ClientboundBlastBiomes.TYPE)) {
-                                    if (biomePacket == null) biomePacket = new ClientboundBlastBiomes(
-                                        new ClientboundChunksBiomesPacket.ChunkBiomeData(current), biomeSections);
-                                    ServerPlayNetworking.send(player, biomePacket);
-                                } else {
-                                    player.connection.send(ClientboundChunksBiomesPacket.forChunks(List.of(current)));
-                                }
-                                sent++;
-                            }
-                        }
-                        recipients.add(player.getUUID());
+            long queued = System.nanoTime();
+            if (relight) WarModPerformanceDiagnostics.recordNanos(
+                Subsystem.WARHEAD_LIGHT_ENQUEUE, queued - enqueueStarted);
+            lightReady.whenComplete((ignored, failure) -> {
+                long ready = System.nanoTime();
+                level.getServer().execute(() -> {
+                    if (relight) {
+                        WarModPerformanceDiagnostics.recordNanos(Subsystem.WARHEAD_RELIGHT, ready - queued);
+                        WarModPerformanceDiagnostics.record(Subsystem.WARHEAD_LIGHT_RETURN, ready);
                     }
-                    WarheadLifecycleDiagnostics.lightingCompleted(level,
-                        plan.impactId(), sent);
-                    WarModPerformanceDiagnostics.add(
-                        WarModPerformanceDiagnostics.Gauge.WARHEAD_SERVER_PACKETS_SENT,
-                        sent);
-                } else if (failure != null) {
-                    WarMod.LOGGER.error("Prepared chunk relight failed for impact {} chunk {}",
-                        plan.impactId(), chunk.getPos(), failure);
+                    try {
+                        LevelChunk current = level.getChunkSource().getChunkNow(
+                            chunk.getPos().x(), chunk.getPos().z());
+                        if (failure != null) {
+                            WarMod.LOGGER.error("Prepared chunk relight failed for impact {} chunk {}",
+                                plan.impactId(), chunk.getPos(), failure);
+                        } else if (current == chunk) {
+                            TerrainListener listener = terrainListener;
+                            if (listener != null) {
+                                long lod = WarModPerformanceDiagnostics.begin();
+                                listener.relit(level, chunk, sectionChanges.keySet(), biomeChanged);
+                                WarModPerformanceDiagnostics.record(Subsystem.WARHEAD_LOD_SYNC, lod);
+                            }
+                            long sync = WarModPerformanceDiagnostics.begin();
+                            int sent = publish(level, chunk, relight, biomeSections, sectionChanges, forceFullChunk);
+                            WarModPerformanceDiagnostics.record(Subsystem.WARHEAD_CHUNK_SYNC, sync);
+                            WarheadLifecycleDiagnostics.lightingCompleted(level, plan.impactId(), sent);
+                            WarModPerformanceDiagnostics.add(Gauge.WARHEAD_SERVER_PACKETS_SENT, sent);
+                        } else {
+                            // A later incarnation has its own initial chunk and light sync.
+                            WarheadLifecycleDiagnostics.lightingCompleted(level, plan.impactId(), 0);
+                        }
+                    } finally {
+                        pendingSync = Math.max(0, pendingSync - 1);
+                    }
+                });
+            });
+        }
+
+        private int publish(ServerLevel level, LevelChunk chunk, boolean relight, BitSet biomes,
+                Map<Integer, ShortOpenHashSet> changes, boolean forced) {
+            var watchers = level.getChunkSource().chunkMap.getPlayers(chunk.getPos(), false);
+            if (watchers.isEmpty()) return 0;
+            var light = level.getChunkSource().getLightEngine();
+            ClientboundLevelChunkWithLightPacket full = null;
+            List<ClientboundSectionBlocksUpdatePacket> sections = null;
+            ClientboundLightUpdatePacket lighting = null;
+            ClientboundBlastBiomes biomePacket = null;
+            ClientboundBlastDelta delta = null;
+            ClientboundChunksBiomesPacket vanillaBiomes = null;
+            int sent = 0;
+            for (ServerPlayer player : watchers) {
+                recipients.add(player.getUUID());
+                // Keep network clients on compact deltas. An integrated connection
+                // shares the packet and avoids encoding an entire chunk on the wire.
+                boolean dense = !forced && !changes.isEmpty() && level.getServer().isSingleplayer()
+                    && level.getServer().isSingleplayerOwner(player.nameAndId())
+                    && BlastReplication.useFullChunk(chunk, changes);
+                if (forced || dense) {
+                    if (full == null) full = new ClientboundLevelChunkWithLightPacket(chunk, light, null, null);
+                    player.connection.send(full);
+                    if (dense) {
+                        WarModPerformanceDiagnostics.add(Gauge.WARHEAD_DENSE_CHUNKS, 1);
+                        WarModPerformanceDiagnostics.add(Gauge.WARHEAD_DENSE_CELLS, BlastReplication.size(changes));
+                    }
+                    sent++;
+                    continue;
                 }
-                WarModPerformanceDiagnostics.record(
-                    WarModPerformanceDiagnostics.Subsystem.WARHEAD_RELIGHT,
-                    syncStarted);
-                WarModPerformanceDiagnostics.record(
-                    WarModPerformanceDiagnostics.Subsystem.WARHEAD_CHUNK_SYNC,
-                    syncStarted);
-                pendingSync = Math.max(0, pendingSync - 1);
-            }));
+                if (!changes.isEmpty()) {
+                    if (sections == null) {
+                        sections = new ArrayList<>(changes.size());
+                        for (var entry : changes.entrySet()) {
+                            int index = level.getSectionIndexFromSectionY(entry.getKey());
+                            if (index < 0 || index >= chunk.getSectionsCount() || entry.getValue().isEmpty()) continue;
+                            sections.add(new ClientboundSectionBlocksUpdatePacket(
+                                SectionPos.of(chunk.getPos(), entry.getKey()), entry.getValue(), chunk.getSection(index)));
+                        }
+                    }
+                    WarModPerformanceDiagnostics.add(Gauge.WARHEAD_SECTION_DELTAS, sections.size());
+                }
+                if (relight) {
+                    if (lighting == null) lighting = new ClientboundLightUpdatePacket(chunk.getPos(), light, null, null);
+                    var data = lighting.getLightData();
+                    WarModPerformanceDiagnostics.add(Gauge.WARHEAD_LIGHT_LAYERS,
+                        data.getSkyYMask().cardinality() + data.getBlockYMask().cardinality()
+                        + data.getEmptySkyYMask().cardinality() + data.getEmptyBlockYMask().cardinality());
+                }
+                boolean hasBlocks = sections != null && !sections.isEmpty();
+                if (hasBlocks || lighting != null) {
+                    if (BlastReplication.BATCH && light.getLightSectionCount() <= ClientboundBlastDelta.MAX_SECTIONS + 2
+                        && (!hasBlocks || sections.size() <= ClientboundBlastDelta.MAX_SECTIONS)
+                        && ServerPlayNetworking.canSend(player, ClientboundBlastDelta.TYPE)) {
+                        if (delta == null) delta = new ClientboundBlastDelta(hasBlocks ? sections : List.of(), lighting);
+                        ServerPlayNetworking.send(player, delta);
+                        sent++;
+                    } else {
+                        if (hasBlocks) {
+                            for (var section : sections) player.connection.send(section);
+                            sent += sections.size();
+                        }
+                        if (lighting != null) {
+                            player.connection.send(lighting);
+                            sent++;
+                        }
+                    }
+                }
+                if (!biomes.isEmpty()) {
+                    if (ServerPlayNetworking.canSend(player, ClientboundBlastBiomes.TYPE)) {
+                        if (biomePacket == null) biomePacket = new ClientboundBlastBiomes(
+                            new ClientboundChunksBiomesPacket.ChunkBiomeData(chunk), biomes);
+                        ServerPlayNetworking.send(player, biomePacket);
+                    } else {
+                        if (vanillaBiomes == null) vanillaBiomes = ClientboundChunksBiomesPacket.forChunks(List.of(chunk));
+                        player.connection.send(vanillaBiomes);
+                    }
+                    sent++;
+                }
+            }
+            return sent;
         }
 
         private void sendMarkers(final ServerLevel level) {

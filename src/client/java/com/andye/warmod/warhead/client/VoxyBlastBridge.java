@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.SectionPos;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -41,6 +42,9 @@ public final class VoxyBlastBridge {
     private static volatile Target target;
     private static volatile boolean disabled;
     private static Method ingest;
+    private static Method clientIngest;
+    private static final boolean DISABLE_BRIDGE = Boolean.getBoolean("war_mod.disableVoxyBridge");
+    private static final boolean NATIVE_PER_BLOCK = Boolean.getBoolean("war_mod.voxyPerBlock");
     private static long submitted;
 
     public static void register() {
@@ -52,6 +56,13 @@ public final class VoxyBlastBridge {
             ingest = Class.forName("me.cortex.voxy.common.world.service.VoxelIngestService")
                 .getMethod("rawIngest", world, LevelChunkSection.class, int.class, int.class,
                     int.class, DataLayer.class, DataLayer.class);
+            try {
+                clientIngest = ingest.getDeclaringClass().getMethod("rawIngest",
+                    Class.forName("me.cortex.voxy.commonImpl.WorldIdentifier"), LevelChunkSection.class,
+                    int.class, int.class, int.class, DataLayer.class, DataLayer.class);
+            } catch (NoSuchMethodException unavailable) {
+                WarMod.LOGGER.info("Using native per-block Voxy updates");
+            }
             ClientTickEvents.END_CLIENT_TICK.register(client -> {
                 if (disabled) return;
                 MinecraftServer server = client.getSingleplayerServer();
@@ -63,7 +74,8 @@ public final class VoxyBlastBridge {
                     Object engine = lookup.invoke(null, client.level);
                     Target old = target;
                     if (engine == null) target = null;
-                    else if (old == null || old.engine != engine || old.server != server)
+                    else if (old == null || old.engine != engine || old.server != server
+                        || old.dimension != client.level.dimension())
                         target = new Target(server, client.level.dimension(), engine, new ConcurrentHashMap<>());
                 } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
                     disable(failure);
@@ -82,6 +94,7 @@ public final class VoxyBlastBridge {
             if (active.heights.size() >= 16_384) active.heights.clear();
             active.heights.put(key(chunk.getPos().x(), chunk.getPos().z()),
                 chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, 8, 8) + 1);
+            if (DISABLE_BRIDGE) return;
             for (int y : sections) submit(active.engine, level, chunk, y);
             if (biomeChanged) {
                 int surface = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, 8, 8) >> 4;
@@ -104,6 +117,27 @@ public final class VoxyBlastBridge {
         if (Boolean.TRUE.equals(ingest.invoke(null, engine, chunk.getSection(index).copy(),
             pos.x(), y, pos.z(), block == null ? null : block.copy(), sky == null ? null : sky.copy()))) {
             if (++submitted == 1) WarMod.LOGGER.info("Voxy accepted a relit blast section at {}", pos);
+        }
+    }
+
+    public static boolean canBatchClient() {
+        return !NATIVE_PER_BLOCK && clientIngest != null && !disabled;
+    }
+
+    static boolean publishClientSection(ClientLevel level, Object world, SectionPos pos) {
+        LevelChunk chunk = level.getChunkSource().getChunkNow(pos.x(), pos.z());
+        int index = level.getSectionIndexFromSectionY(pos.y());
+        if (chunk == null || index < 0 || index >= chunk.getSectionsCount() || clientIngest == null) return false;
+        try {
+            var light = level.getLightEngine();
+            var block = light.getLayerListener(LightLayer.BLOCK).getDataLayerData(pos);
+            var sky = light.getLayerListener(LightLayer.SKY).getDataLayerData(pos);
+            return Boolean.TRUE.equals(clientIngest.invoke(null, world, chunk.getSection(index).copy(),
+                pos.x(), pos.y(), pos.z(), block == null ? null : block.copy(), sky == null ? null : sky.copy()));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            clientIngest = null;
+            WarMod.LOGGER.warn("Falling back to native Voxy block updates", failure);
+            return false;
         }
     }
 

@@ -9,6 +9,7 @@ import com.andye.warmod.warhead.network.ClientboundWarheadTimingCorrectionPayloa
 import com.andye.warmod.warhead.network.ClientboundWarheadClientControlPayload;
 import com.andye.warmod.warhead.network.ClientboundWarheadTerrainCommitPayload;
 import com.andye.warmod.warhead.network.ClientboundBlastBiomes;
+import com.andye.warmod.warhead.network.ClientboundBlastDelta;
 import com.andye.warmod.warhead.network.ServerboundWarheadTerrainCommitAckPayload;
 import com.andye.warmod.warhead.client.render.WarheadClientControlHandler;
 import com.andye.warmod.diagnostics.client.ClientPerformanceTelemetry;
@@ -44,6 +45,8 @@ public final class ClientWarheadNetworking {
 		});
 		ClientPlayNetworking.registerGlobalReceiver(ClientboundWarheadClientControlPayload.TYPE,
 			(payload, context) -> WarheadClientControlHandler.accept(payload));
+		ClientPlayNetworking.registerGlobalReceiver(ClientboundBlastDelta.TYPE,
+			(payload, context) -> BlastRefresh.accept(context.client(), payload));
 		ClientPlayNetworking.registerGlobalReceiver(ClientboundBlastBiomes.TYPE,
 			(payload, context) -> BlastBiomeRefresh.accept(context.client(), payload));
 		ClientPlayNetworking.registerGlobalReceiver(ClientboundWarheadTerrainCommitPayload.TYPE,
@@ -57,7 +60,7 @@ public final class ClientWarheadNetworking {
 						payload.impactId(), payload.sequence()));
 				}
 			});
-		ClientTickEvents.END_CLIENT_TICK.register(BlastBiomeRefresh::flush);
+		ClientTickEvents.END_CLIENT_TICK.register(BlastBiomeRefresh::endTick);
 		ClientTickEvents.END_CLIENT_TICK.register(ClientWarheadVisualManager.INSTANCE::tick);
 		ClientPlayConnectionEvents.DISCONNECT.register((listener, client) -> {
 			ClientWarheadVisualManager.INSTANCE.clear();

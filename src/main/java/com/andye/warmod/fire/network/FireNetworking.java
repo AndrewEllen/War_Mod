@@ -3,12 +3,12 @@ package com.andye.warmod.fire.network;
 import com.andye.warmod.diagnostics.WarModPerformanceDiagnostics;
 import com.andye.warmod.fire.FireEmberSnapshot;
 import com.andye.warmod.fire.wind.FireWindImpulse;
-import java.util.List;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -73,14 +73,23 @@ public final class FireNetworking {
                 .getPlayer(snapshot.playerId());
             if (player == null || player.level() != level) continue;
             active.add(player.getUUID());
-            ViewerState viewer = viewers.computeIfAbsent(player.getUUID(),
-                ignored -> new ViewerState());
-            for (ClientboundFireStatePayload payload : payloads(snapshot, viewer)) {
-                if (!payload.isWellFormed()) continue;
+            // A discarded, late or incomplete snapshot must never advance the baseline.
+            if (viewers.getOrDefault(player.getUUID(), ViewerState.EMPTY) != snapshot.previous()
+                || snapshot.pages().isEmpty()) continue;
+            for (var payload : snapshot.pages()) {
                 ServerPlayNetworking.send(player, payload);
                 sent++;
                 sentCells += payload.cells().size();
             }
+            viewers.put(player.getUUID(), snapshot.next());
+            if (snapshot.complete()) WarModPerformanceDiagnostics.add(
+                WarModPerformanceDiagnostics.Gauge.FIRE_NETWORK_FULL_REPAIRS, 1L);
+            WarModPerformanceDiagnostics.add(
+                WarModPerformanceDiagnostics.Gauge.FIRE_NETWORK_CELL_ADDS, snapshot.adds());
+            WarModPerformanceDiagnostics.add(
+                WarModPerformanceDiagnostics.Gauge.FIRE_NETWORK_CELL_UPDATES, snapshot.updates());
+            WarModPerformanceDiagnostics.add(
+                WarModPerformanceDiagnostics.Gauge.FIRE_NETWORK_CELL_REMOVALS, snapshot.removals());
         }
         viewers.keySet().removeIf(id -> !active.contains(id));
         if (viewers.isEmpty()) VIEWERS.remove(level);
@@ -93,50 +102,45 @@ public final class FireNetworking {
             WarModPerformanceDiagnostics.Subsystem.FIRE_NETWORK, started);
     }
 
-    private static List<ClientboundFireStatePayload> payloads(final ViewerSnapshot snapshot,
-        final ViewerState viewer) {
-        LinkedHashMap<Long, ClientboundFireStatePayload.CellEntry> current =
-            LinkedHashMap.newLinkedHashMap(snapshot.representation().cells().size());
-        for (FireVisualCell cell : snapshot.representation().cells()) {
+    public static synchronized ViewerState baseline(ServerLevel level, UUID id) {
+        var viewers = VIEWERS.get(level);
+        return viewers == null ? ViewerState.EMPTY : viewers.getOrDefault(id, ViewerState.EMPTY);
+    }
+
+    /** Runs on the existing snapshot worker for large fields. Never reads live world or player state. */
+    public static ViewerSnapshot prepare(UUID playerId, Vec3 position, long now, long generation,
+            FireVisualRepresentationBuilder.Representation representation,
+            List<FireEmberSnapshot> sources, ViewerState viewer) {
+        long started = WarModPerformanceDiagnostics.begin();
+        var current = new Long2ObjectLinkedOpenHashMap<ClientboundFireStatePayload.CellEntry>(
+            representation.cells().size());
+        for (FireVisualCell cell : representation.cells()) {
             current.put(cell.id(), ClientboundFireStatePayload.CellEntry.from(cell));
         }
-        boolean complete = viewer.cells.isEmpty()
-            || snapshot.serverGameTime() - viewer.lastCompleteTick
-                >= COMPLETE_REPAIR_INTERVAL_TICKS;
-        ArrayList<ClientboundFireStatePayload.CellEntry> cells = new ArrayList<>();
-        ArrayList<Long> removed = new ArrayList<>();
+        boolean complete = viewer.cells.isEmpty() || now - viewer.lastCompleteTick >= COMPLETE_REPAIR_INTERVAL_TICKS;
+        var cells = new ArrayList<ClientboundFireStatePayload.CellEntry>(current.size());
+        var removed = new ArrayList<Long>();
+        int adds = 0;
         if (complete) {
             cells.addAll(current.values());
-            viewer.lastCompleteTick = snapshot.serverGameTime();
-            WarModPerformanceDiagnostics.add(
-                WarModPerformanceDiagnostics.Gauge.FIRE_NETWORK_FULL_REPAIRS, 1L);
-            WarModPerformanceDiagnostics.add(
-                WarModPerformanceDiagnostics.Gauge.FIRE_NETWORK_CELL_ADDS,
-                current.size());
+            adds = current.size();
         } else {
-            int adds = 0;
-            for (Map.Entry<Long, ClientboundFireStatePayload.CellEntry> entry
-                : current.entrySet()) {
-                var previous = viewer.cells.get(entry.getKey());
+            var entries = current.long2ObjectEntrySet().fastIterator();
+            while (entries.hasNext()) {
+                var entry = entries.next();
+                var previous = viewer.cells.get(entry.getLongKey());
                 if (!entry.getValue().equals(previous)) {
                     cells.add(entry.getValue());
                     if (previous == null) adds++;
                 }
             }
-            WarModPerformanceDiagnostics.add(
-                WarModPerformanceDiagnostics.Gauge.FIRE_NETWORK_CELL_ADDS, adds);
-            WarModPerformanceDiagnostics.add(
-                WarModPerformanceDiagnostics.Gauge.FIRE_NETWORK_CELL_UPDATES, cells.size() - adds);
-            for (long id : viewer.cells.keySet()) {
+            var ids = viewer.cells.keySet().iterator();
+            while (ids.hasNext()) {
+                long id = ids.nextLong();
                 if (!current.containsKey(id)) removed.add(id);
             }
-            WarModPerformanceDiagnostics.add(
-                WarModPerformanceDiagnostics.Gauge.FIRE_NETWORK_CELL_REMOVALS,
-                removed.size());
         }
-        viewer.cells = current;
-        List<ClientboundFireStatePayload.EmberEntry> embers = snapshot.embers().stream()
-            .map(FireNetworking::emberEntry).toList();
+        var embers = sources.stream().map(FireNetworking::emberEntry).toList();
         int pageCount = Math.max(1, Math.max(
             divideRoundUp(cells.size(), ClientboundFireStatePayload.MAX_CELLS),
             divideRoundUp(removed.size(), ClientboundFireStatePayload.MAX_REMOVED_CELLS)));
@@ -152,12 +156,17 @@ public final class FireNetworking {
                 ? List.copyOf(cells.subList(cellStart, cellEnd)) : List.of();
             List<Long> pageRemoved = removedStart < removedEnd
                 ? List.copyOf(removed.subList(removedStart, removedEnd)) : List.of();
-            pages.add(new ClientboundFireStatePayload(snapshot.serverGameTime(),
-                snapshot.generation(), snapshot.generation(), pageIndex, pageCount,
+            pages.add(new ClientboundFireStatePayload(now,
+                generation, generation, pageIndex, pageCount,
                 complete ? FireVisualBand.COMPLETE_MASK : 0, pageCells, pageRemoved,
                 pageIndex == 0, pageIndex == 0 ? embers : List.of()));
         }
-        return List.copyOf(pages);
+        var next = new ViewerState(current, complete ? now : viewer.lastCompleteTick);
+        boolean valid = pages.stream().allMatch(ClientboundFireStatePayload::isWellFormed);
+        WarModPerformanceDiagnostics.record(
+            WarModPerformanceDiagnostics.Subsystem.FIRE_DELTA_PREPARATION, started);
+        return new ViewerSnapshot(playerId, position, now, viewer, next,
+            valid ? List.copyOf(pages) : List.of(), complete, adds, cells.size() - adds, removed.size());
     }
 
     private static int divideRoundUp(final int value, final int divisor) {
@@ -173,14 +182,20 @@ public final class FireNetworking {
             ember.intensity(), ember.seed(), ember.startGameTime(), ember.lifetime());
     }
 
-    public record ViewerSnapshot(UUID playerId, Vec3 viewerPosition,
-        long serverGameTime, long generation,
-        FireVisualRepresentationBuilder.Representation representation,
-        List<FireEmberSnapshot> embers) { }
+    public record ViewerSnapshot(UUID playerId, Vec3 viewerPosition, long serverGameTime,
+        ViewerState previous, ViewerState next, List<ClientboundFireStatePayload> pages,
+        boolean complete, int adds, int updates, int removals) { }
 
-    private static final class ViewerState {
-        private LinkedHashMap<Long, ClientboundFireStatePayload.CellEntry> cells =
-            new LinkedHashMap<>();
-        private long lastCompleteTick = Long.MIN_VALUE;
+    /** Immutable after construction. The worker owns a fresh map for each generation. */
+    public static final class ViewerState {
+        private static final ViewerState EMPTY = new ViewerState(new Long2ObjectLinkedOpenHashMap<>(0), 0L);
+        private final Long2ObjectLinkedOpenHashMap<ClientboundFireStatePayload.CellEntry> cells;
+        private final long lastCompleteTick;
+
+        private ViewerState(Long2ObjectLinkedOpenHashMap<ClientboundFireStatePayload.CellEntry> cells,
+                long lastCompleteTick) {
+            this.cells = cells;
+            this.lastCompleteTick = lastCompleteTick;
+        }
     }
 }

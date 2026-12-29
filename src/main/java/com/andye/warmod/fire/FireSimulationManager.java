@@ -1527,7 +1527,7 @@ public final class FireSimulationManager {
     }
 
     private record ViewInputs(java.util.UUID id, Vec3 viewer, List<FireCellSnapshot> sources,
-        List<FireEmberSnapshot> embers) { }
+        List<FireEmberSnapshot> embers, FireNetworking.ViewerState baseline) { }
 
     /** Publish the leading burst without waiting for end-of-tick terrain
      * work. Avoid building a second snapshot if one is already in flight. */
@@ -1556,7 +1556,7 @@ public final class FireSimulationManager {
             Vec3 viewer = player.position();
             var sources = visualSources(state, viewer, now);
             inputs.add(new ViewInputs(player.getUUID(), viewer, sources,
-                nearbyEmbers(level, state, viewer)));
+                nearbyEmbers(level, state, viewer), FireNetworking.baseline(level, player.getUUID())));
             total += sources.size();
         }
         if (total < ASYNC_PATCH_THRESHOLD || state.patches.isEmpty()) {
@@ -1632,8 +1632,8 @@ public final class FireSimulationManager {
             WarModPerformanceDiagnostics.Gauge.FIRE_NEAR_CELL_OMISSIONS,
             representation.omittedCellsByBand().getOrDefault(
                 com.andye.warmod.fire.network.FireVisualBand.PATCH, 0));
-        return new FireNetworking.ViewerSnapshot(input.id(), viewer, now, generation,
-            representation, input.embers());
+        return FireNetworking.prepare(input.id(), viewer, now, generation,
+            representation, input.embers(), input.baseline());
     }
 
     private static List<FireCellSnapshot> visualSources(final LevelState state,

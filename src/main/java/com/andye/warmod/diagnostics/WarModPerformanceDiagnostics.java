@@ -44,11 +44,15 @@ public final class WarModPerformanceDiagnostics {
         WARHEAD_SNAPSHOT_CAPTURE("prepared warhead snapshot capture"),
         WARHEAD_WORKER_COMPILE("prepared warhead worker compile"),
         WARHEAD_BULK_COMMIT("prepared warhead bulk commit"),
-        WARHEAD_RELIGHT("prepared warhead relight completion"),
-        WARHEAD_CHUNK_SYNC("prepared warhead tracked chunk sync"),
+        WARHEAD_LIGHT_ENQUEUE("prepared terrain light submission"),
+        WARHEAD_RELIGHT("prepared terrain light future latency including queue"),
+        WARHEAD_LIGHT_RETURN("prepared terrain wait for server callback"),
+        WARHEAD_LOD_SYNC("prepared terrain LOD listener"),
+        WARHEAD_CHUNK_SYNC("prepared terrain tracked packet construction and dispatch"),
         FIRE_SIMULATION("fire simulation"),
         FIRE_EMBERS("fire ember flight and collision"),
         FIRE_SNAPSHOT_PREPARATION("fire snapshot preparation"),
+        FIRE_DELTA_PREPARATION("fire visual delta preparation including worker time"),
         FIRE_NETWORK("fire visual networking"),
         TERRAIN_OBSCURATION_SEND("nuclear terrain-obscuration networking");
 
@@ -117,6 +121,10 @@ public final class WarModPerformanceDiagnostics {
         PENDING_WARHEAD_ACKS("pending prepared terrain client acknowledgements"),
         WARHEAD_REVISION_CONFLICTS("prepared terrain revision conflicts"),
         WARHEAD_SERVER_PACKETS_SENT("prepared terrain sync packets sent"),
+        WARHEAD_DENSE_CHUNKS("dense terrain batches sent as full chunks"),
+        WARHEAD_DENSE_CELLS("individual updates avoided by dense sends"),
+        WARHEAD_SECTION_DELTAS("prepared terrain section deltas"),
+        WARHEAD_LIGHT_LAYERS("prepared terrain light layers including clears"),
         WARHEAD_SLA_VIOLATIONS("prepared terrain 16 tick SLA violations"),
         WARHEAD_GLOBAL_PLAN_INVALIDATIONS("prepared terrain global plan invalidations");
 
@@ -254,7 +262,7 @@ public final class WarModPerformanceDiagnostics {
         StringBuilder report = new StringBuilder(1_500);
         report.append("War Mod performance diagnostics\n")
             .append("Generated UTC: ").append(Instant.now()).append('\n')
-            .append("Scope: aggregate server-thread timings; not a per-line trace.\n\n")
+            .append("Scope: aggregate timings including worker execution and queue latency where labelled.\n\n")
             .append("Server tick observer (last ").append(RECENT_TICKS_NANOS.size())
             .append(" ticks): ").append(format(recentAverageMspt())).append(" mspt, ")
             .append(format(recentTps())).append(" TPS, p50=")
@@ -286,7 +294,7 @@ public final class WarModPerformanceDiagnostics {
         report.append("\nInterpretation:\n")
             .append("- NUCLEAR_CRATER is the authoritative excavation writer; NUCLEAR_WAVE is prepared surface, vegetation, glass, fire and biome aftermath.\n")
             .append("- NUCLEAR_PREPARATION is loaded-chunk terrain discovery.\n")
-            .append("- FIRE_SIMULATION includes the authoritative fire tick; FIRE_SNAPSHOT_PREPARATION and FIRE_NETWORK isolate visual state work.\n")
+            .append("- FIRE_SIMULATION includes the authoritative fire tick; FIRE_SNAPSHOT_PREPARATION includes synchronous work, FIRE_DELTA_PREPARATION measures packet construction, and FIRE_NETWORK measures dispatch.\n")
             .append("- TERRAIN_OBSCURATION_SEND measures server emission/packet dispatch only. Client receipt and GPU rendering are intentionally not sampled by the server.\n");
         report.append("- FIRE_SIMULATION is an inclusive parent timing; snapshot and network timings are nested diagnostics and must not be added to it.\n");
         WarheadLifecycleDiagnostics.appendReport(report);

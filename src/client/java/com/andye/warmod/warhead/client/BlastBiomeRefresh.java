@@ -21,7 +21,7 @@ final class BlastBiomeRefresh {
         var pos = update.data().pos();
         if (level.getChunkSource().getChunkNow(pos.x(), pos.z()) == null) return;
         if (owner != level) {
-            clear();
+            dirty.clear();
             owner = level;
         }
         var data = update.data().getReadBuffer();
@@ -46,18 +46,24 @@ final class BlastBiomeRefresh {
         }
     }
 
-    static void flush(Minecraft client) {
-        if (owner == null) return;
-        if (owner == client.level) {
-            for (long packed : dirty) {
-                client.levelExtractor.setSectionDirty(SectionPos.x(packed), SectionPos.y(packed), SectionPos.z(packed));
-            }
+    static void endTick(Minecraft client) {
+        if (owner != null) {
+            if (owner == client.level) BlastRedraws.submit(owner, dirty);
+            dirty.clear();
+            owner = null;
         }
+        BlastRedraws.endTick(client);
+    }
+
+    static void flush(Minecraft client) {
+        if (owner != null && owner == client.level) BlastRedraws.submit(owner, dirty);
+        BlastRedraws.finish(client);
         clear();
     }
 
     static void clear() {
         dirty.clear();
         owner = null;
+        BlastRedraws.clear();
     }
 }
