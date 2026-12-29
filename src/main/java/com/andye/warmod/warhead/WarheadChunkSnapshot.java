@@ -248,7 +248,11 @@ final class WarheadChunkSnapshot {
     }
     int columnFlags(final int column) {
         ensureSurfaceDerived();
-        return columnFlags[column];
+        // The compiler asks only after the cheap sulfur and top-material tests.
+        // The detached data are immutable, so simultaneous readers are safe.
+        if (metadata != null && touchesWater(column & 15, terrainSurfaceY[column], column >> 4))
+            return WarheadSnapshotFlags.WATER_NEAR;
+        return metadata == null ? columnFlags[column] : 0;
     }
     int surfaceStateId(final int column, final int layer) {
         ensureSurfaceDerived();
@@ -352,7 +356,7 @@ final class WarheadChunkSnapshot {
             bytes += (long)terrainSurfaceY.length * Integer.BYTES;
         }
         if (surfaceDerived) {
-            bytes += (long)(columnFlags.length + surfaceStateIds.length
+            bytes += (long)((columnFlags == null ? 0 : columnFlags.length) + surfaceStateIds.length
                 + surfaceFlags.length) * Integer.BYTES;
         }
         if (verticalDerived) {
@@ -429,23 +433,20 @@ final class WarheadChunkSnapshot {
                 throw new IllegalStateException("Snapshot does not own the surface domain");
             }
             requireCoverage(WarheadSnapshotFeatures.SURFACE);
-            columnFlags = new int[256];
             surfaceStateIds = new int[256 * SURFACE_LAYERS];
             surfaceFlags = new int[surfaceStateIds.length];
             for (int localZ = 0; localZ < 16; localZ++) {
                 for (int localX = 0; localX < 16; localX++) {
                     int column = localZ * 16 + localX;
                     int terrainY = terrainSurfaceY[column];
-                    if (touchesWater(localX, terrainY, localZ)) {
-                        columnFlags[column] |= WarheadSnapshotFlags.WATER_NEAR;
-                    }
                     for (int layer = 0; layer < SURFACE_LAYERS; layer++) {
                         int y = terrainY + 1 - layer;
                         int destination = layer * 256 + column;
                         int stateId = requireStateIdAt(localX, y, localZ,
                             WarheadSnapshotFeatures.SURFACE);
                         int stateFlags = metadata.flags(stateId);
-                        if (exposedToAir(localX, y, localZ)) {
+                        if (layer > SURFACE_LAYER && (stateFlags & WarheadSnapshotFlags.COMMON_ROCK) != 0
+                            && exposedToAir(localX, y, localZ)) {
                             stateFlags |= WarheadSnapshotFlags.EXPOSED;
                         }
                         surfaceStateIds[destination] = stateId;
@@ -488,6 +489,17 @@ final class WarheadChunkSnapshot {
             LongArrayList positions = new LongArrayList();
             IntArrayList stateIds = new IntArrayList();
             IntArrayList flags = new IntArrayList();
+            // A section copied for a crater or surface still has a useful palette.
+            // Keep the backing section intact for substrate and adjacency reads.
+            boolean[] skip = new boolean[sectionCoverage.length];
+            for (int i = 0; i < skip.length; i++) {
+                int sy = minimumSectionY + i;
+                var coverage = sectionCoverage(sy);
+                var section = packedSections.get(sy);
+                skip[i] = coverage == WarheadSectionCoverage.PROVEN_ALL_AIR
+                    || coverage == WarheadSectionCoverage.PROVEN_IRRELEVANT
+                    || section != null && !section.mayContainVertical(metadata);
+            }
             int baseX = chunk.getMinBlockX();
             int baseZ = chunk.getMinBlockZ();
             for (int localZ = 0; localZ < 16; localZ++) {
@@ -504,9 +516,8 @@ final class WarheadChunkSnapshot {
                         terrainY + VERTICAL_SCAN_ABOVE_SURFACE);
                     for (int y = scanMinimum; y <= scanMaximum; y++) {
                         if (y == scanMinimum || (y & 15) == 0) {
-                            var coverage = sectionCoverage(y >> 4);
-                            if (coverage == WarheadSectionCoverage.PROVEN_ALL_AIR
-                                || coverage == WarheadSectionCoverage.PROVEN_IRRELEVANT) {
+                            int index = (y >> 4) - minimumSectionY;
+                            if (index >= 0 && index < skip.length && skip[index]) {
                                 y |= 15;
                                 continue;
                             }

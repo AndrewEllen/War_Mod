@@ -170,9 +170,11 @@ final class WarheadPlanCompiler {
                     ^ (worldZ & 0xFFFF_FFFFL) ^ 0x4E55434C45415235L;
                 boolean mudPatch = NuclearSurfacePolicy.mudPatch(impact.seed(),
                     worldX, worldZ, aftermathNormalized);
-                boolean sulfurPatch = NuclearSurfacePolicy.sulfurPatch(impact.seed(),
-                    worldX, worldZ, aftermathNormalized,
-                    (snapshot.columnFlags(column) & WarheadSnapshotFlags.WATER_NEAR) != 0);
+                boolean sulfurPatch = (snapshot.surfaceFlags(column, WarheadChunkSnapshot.SURFACE_LAYER)
+                    & WarheadSnapshotFlags.NATURAL_SURFACE) != 0
+                    && NuclearSurfacePolicy.sulfurPatch(impact.seed(), worldX, worldZ,
+                        aftermathNormalized, true)
+                    && (snapshot.columnFlags(column) & WarheadSnapshotFlags.WATER_NEAR) != 0;
                 boolean craterFire = impact.customFire()
                     && NuclearFirePolicy.craterCrack(impact, profile, worldX,
                         worldZ, craterNormalized);

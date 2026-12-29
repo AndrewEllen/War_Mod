@@ -162,7 +162,7 @@ final class WarheadWorldSnapshotter {
                 .mapToInt(Block::getId).toArray();
             long[] storage = packed.storage().map(stream -> stream.toArray())
                 .orElseGet(() -> new long[0]);
-            packedSections.add(new WarheadPackedSection(
+            packedSections.add(WarheadPackedSection.takeOwnership(
                 level.getSectionYFromSectionIndex(index), palette,
                 packed.bitsPerEntry(), storage));
             sectionCoverage[index] = WarheadSectionCoverage.CAPTURED_PACKED.wireId();

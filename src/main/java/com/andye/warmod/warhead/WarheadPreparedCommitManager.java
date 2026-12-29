@@ -69,17 +69,23 @@ public final class WarheadPreparedCommitManager {
     private static final byte RADIAL_APPLIED = 2;
     private static final int MAX_CHUNKS_PER_TICK = 32;
 
-    // Already-applied overlaps do not queue lighting or mesh work. Keep a
-    // separate hard limit on probes and retain the shared wall-clock budget.
+    // Biome-only updates need replication but no block, height or light repair.
+    // The same wall-clock deadline applies to every attempt, including repeats.
+    enum CommitCost { UNCHANGED, BIOME_ONLY, FULL }
+
     static final class TickBudget {
-        private int mutations = MAX_CHUNKS_PER_TICK;
+        private int credits = MAX_CHUNKS_PER_TICK * 2;
         private int attempts = 4 * MAX_CHUNKS_PER_TICK;
 
-        boolean available() { return mutations > 0 && attempts > 0; }
+        boolean available() { return credits >= 2 && attempts > 0; }
 
-        void charge(boolean changedOrUnavailable) {
+        void charge(CommitCost cost) {
             attempts--;
-            if (changedOrUnavailable) mutations--;
+            credits -= switch (cost) {
+                case UNCHANGED -> 0;
+                case BIOME_ONLY -> 1;
+                case FULL -> 2;
+            };
         }
     }
     private static final int FINAL_APPLICATION_TICK = 15;
@@ -602,17 +608,17 @@ public final class WarheadPreparedCommitManager {
             }
         }
 
-        private boolean applyChunk(final ServerLevel level, final PreparedChunkPlan chunkPlan,
+        private CommitCost applyChunk(final ServerLevel level, final PreparedChunkPlan chunkPlan,
             final boolean immediate, final boolean radial) {
             long commitStarted = WarModPerformanceDiagnostics.begin();
             long packed = chunkPlan.chunk().pack();
             byte previous = appliedPhases.get(packed);
             boolean applyImmediate = immediate && (previous & IMMEDIATE_APPLIED) == 0;
             boolean applyRadial = radial && (previous & RADIAL_APPLIED) == 0;
-            if (!applyImmediate && !applyRadial) return false;
+            if (!applyImmediate && !applyRadial) return CommitCost.UNCHANGED;
             LevelChunk chunk = level.getChunkSource().getChunkNow(
                 chunkPlan.chunk().x(), chunkPlan.chunk().z());
-            if (chunk == null) return true;
+            if (chunk == null) return CommitCost.FULL;
             // Check the live crown before radial stripping. The section revision checks
             // below reject stale pale-log mutations where the trunk has moved.
             if (applyRadial && !chunkPlan.trees().isEmpty()) {
@@ -639,7 +645,7 @@ public final class WarheadPreparedCommitManager {
                 appliedPhases.put(packed, (byte)(previous | RADIAL_APPLIED));
                 WarModPerformanceDiagnostics.record(
                     WarModPerformanceDiagnostics.Subsystem.WARHEAD_BULK_COMMIT, commitStarted);
-                return changed;
+                return changed ? CommitCost.BIOME_ONLY : CommitCost.UNCHANGED;
             }
             ServerPlayer source = sourcePlayer(level);
             ChangeBounds bounds = new ChangeBounds();
@@ -703,8 +709,9 @@ public final class WarheadPreparedCommitManager {
             WarModPerformanceDiagnostics.record(
                 WarModPerformanceDiagnostics.Subsystem.WARHEAD_BULK_COMMIT,
                 commitStarted);
-            return blockChanged || biomeChanged || craterFire + treeFire + groundFire != firesBefore
-                || (applyRadial && !chunkPlan.trees().isEmpty());
+            if (blockChanged || craterFire + treeFire + groundFire != firesBefore
+                || (applyRadial && !chunkPlan.trees().isEmpty())) return CommitCost.FULL;
+            return biomeChanged ? CommitCost.BIOME_ONLY : CommitCost.UNCHANGED;
         }
 
         private boolean applySection(final ServerLevel level, final LevelChunk chunk,

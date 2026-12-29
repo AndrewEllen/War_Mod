@@ -27,16 +27,22 @@ final class PreparedPlanModelTest {
         var mixed = new WarheadPreparedCommitManager.TickBudget();
         for (int i = 0; i < 32; i++) {
             assertTrue(mixed.available());
-            mixed.charge(false);
-            mixed.charge(true);
+            mixed.charge(WarheadPreparedCommitManager.CommitCost.UNCHANGED);
+            mixed.charge(WarheadPreparedCommitManager.CommitCost.FULL);
         }
         assertFalse(mixed.available());
         var duplicates = new WarheadPreparedCommitManager.TickBudget();
         for (int i = 0; i < 128; i++) {
             assertTrue(duplicates.available());
-            duplicates.charge(false);
+            duplicates.charge(WarheadPreparedCommitManager.CommitCost.UNCHANGED);
         }
         assertFalse(duplicates.available());
+        var biomes = new WarheadPreparedCommitManager.TickBudget();
+        for (int i = 0; i < 63; i++) {
+            assertTrue(biomes.available());
+            biomes.charge(WarheadPreparedCommitManager.CommitCost.BIOME_ONLY);
+        }
+        assertFalse(biomes.available());
     }
 
     @Test
