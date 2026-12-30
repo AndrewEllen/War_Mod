@@ -170,7 +170,7 @@ public final class WarheadWorldRenderer {
             // One dominant light. Local conventional flashes fade much
             // faster than the distant nuclear sky and exclude interceptions.
             float light = state.payloadType() == WarheadPayloadType.NUCLEAR
-                ? WarheadVisualMath.skyIllumination(age, distance, state.visualScale())
+                ? WarheadVisualMath.nuclearRadiance(age, distance, state.visualScale())
                 : groundEffects(state.effectProfile())
                     ? BlastRadiance.conventionalSky(age, distance, state.visualScale()) : 0;
             if (light > brightest) {

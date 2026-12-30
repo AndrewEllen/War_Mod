@@ -34,6 +34,19 @@ public final class WarheadVisualMath {
         return (float) clamp(strength * attenuation * pulse, 0, 1);
     }
 
+    /** Extra white-hot light on heavy nuclear impacts. The pulse is gone before
+     * the front reaches a shoreline 1,200 blocks away, leaving the original afterglow. */
+    public static double flashPeak(double age, float scale) {
+        if (!(age >= 0 && age < 64 && scale > 2.70F)) return 0;
+        return smoothstep(2.70F, 3.55F, scale) * (1 - smoothstep(10, 64, age));
+    }
+
+    /** Shader radiance can exceed one. Keep the normalised sky tint and HUD
+     * opacity separate so the extra energy only affects lighting and bloom. */
+    public static float nuclearRadiance(double age, double distance, float scale) {
+        return skyIllumination(age, distance, scale) * (float)(1 + 1.45 * flashPeak(age, scale));
+    }
+
     /** Expansion of the incandescent envelope, in rendered game ticks.
      * Its light recedes into the rising column as the surface cools. */
     public static float fireballExpansion(double age, float scale) {

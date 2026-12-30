@@ -31,6 +31,8 @@ public final class BlastSkyLight {
         light = new Vector4f((float) source.x, (float) source.y, (float) source.z, intensity);
         if (WarheadRenderPipelines.compatibilityRendererActive()) return;
 
+        // Vanilla uses interpolation weights for sky, clouds and fog.
+        intensity = Math.min(intensity, 1.0F);
         // Tint the extracted frame only. Preserve the cloud setting, natural
         // sun/moon positions and the alpha of each cloud.
         var sky = state.skyRenderState;

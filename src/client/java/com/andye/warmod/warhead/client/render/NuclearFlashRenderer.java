@@ -18,12 +18,15 @@ public final class NuclearFlashRenderer {
         float reach = (float) WarheadVisualMath.flashRadius(age, distance, scale);
         double fade = 1 - smoothstep(age / WarheadVisualMath.FLASH_TICKS);
         double peak = 1 - smoothstep((age - 19) / 60);
-        float radius = reach * (float) (0.42 + 0.58 * peak);
+        double pulse = WarheadVisualMath.flashPeak(age, scale);
+        // Broaden the bright core inside the existing haze, preserving the
+        // original angular limit at close range and the outer culling bounds.
+        float radius = (float) Math.min(distance * 0.54, reach * (0.42 + 0.58 * peak + 0.32 * pulse));
         Vec3 center = new Vec3(0, Math.min(distance * 0.06, 5.0 * scale), 0);
         // The white centre recedes before the surrounding golden haze.
-        billboard(pose, buffer, center, reach * 1.45F, 0.54 * fade, camera);
+        billboard(pose, buffer, center, reach * 1.45F, (0.54 + 0.26 * pulse) * fade, camera);
         billboard(pose, buffer, center, radius, 0.88 * peak + 0.12 * fade, camera);
-        billboard(pose, buffer, center, radius * 0.62F, peak, camera);
+        billboard(pose, buffer, center, radius * (float)(0.62 + 0.11 * pulse), peak, camera);
     }
 
     private static void billboard(final PoseStack.Pose pose,

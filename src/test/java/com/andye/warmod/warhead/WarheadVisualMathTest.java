@@ -27,6 +27,30 @@ final class WarheadVisualMathTest {
 	}
 
 	@Test
+	void heavyFlashAddsRadianceThenRejoinsTheExistingSkyBeforeShorelineArrival() {
+		double beach = 1196.75;
+		float heavy = 3.55F;
+		float peak = WarheadVisualMath.nuclearRadiance(8, beach, heavy);
+		assertTrue(peak > 2 * WarheadVisualMath.skyIllumination(8, beach, heavy));
+		assertTrue(peak > WarheadVisualMath.nuclearRadiance(8, 2050, heavy));
+		assertEquals(0, WarheadVisualMath.nuclearRadiance(-1, beach, heavy));
+		assertEquals(0, WarheadVisualMath.nuclearRadiance(1, 5000, heavy));
+		for (int tick = 9; tick <= 64; tick++) {
+			float next = WarheadVisualMath.nuclearRadiance(tick, beach, heavy);
+			assertTrue(next <= peak && peak - next < 0.06F);
+			peak = next;
+		}
+		for (int tick : new int[]{64, WarheadVisualMath.nuclearArrivalTick(beach), 114, 205}) {
+			assertEquals(WarheadVisualMath.skyIllumination(tick, beach, heavy),
+				WarheadVisualMath.nuclearRadiance(tick, beach, heavy));
+		}
+		for (float scale : new float[]{1.82F, 2.70F}) {
+			assertEquals(WarheadVisualMath.skyIllumination(8, beach, scale),
+				WarheadVisualMath.nuclearRadiance(8, beach, scale));
+		}
+	}
+
+	@Test
 	void risingCloudCoolsEvenWhenFreshParticlesEnterIt() {
 		for (float scale : new float[] {1.82F, 2.70F, 3.55F}) {
 			assertEquals(0.0F, NuclearCloudDynamics.cloudCooling(30, scale));
