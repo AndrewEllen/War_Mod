@@ -1,5 +1,6 @@
 package com.andye.warmod.icbm.client.audio;
 
+import com.andye.warmod.client.EffectClock;
 import com.andye.warmod.WarMod;
 import com.andye.warmod.acoustics.AcousticSoundRegistry;
 import com.andye.warmod.acoustics.AcousticSounds;
@@ -70,7 +71,7 @@ public final class ClientIcbmAudioManager {
 		if (client.level == null || client.player == null) { clear(client); return; }
 		if (this.activeLevel != null && this.activeLevel != client.level) clear(client);
 		this.activeLevel = client.level;
-		double currentTime = client.level.getGameTime();
+		double currentTime = EffectClock.now(client.level);
 		Vec3 listener = client.player.getEyePosition();
 		Iterator<Map.Entry<UUID, IcbmEngineAudioState>> iterator = this.states.entrySet().iterator();
 		while (iterator.hasNext()) {

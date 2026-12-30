@@ -1,5 +1,6 @@
 package com.andye.warmod.phalanx.client;
 
+import com.andye.warmod.client.EffectClock;
 import com.andye.warmod.phalanx.PhalanxBulletTrajectory;
 import com.andye.warmod.warhead.client.render.WarheadRenderPipelines;
 import com.andye.warmod.warhead.client.render.OpticalEnvelopeVertexConsumer;
@@ -48,8 +49,7 @@ public final class PhalanxTracerRenderer {
             return;
         }
 
-        double now = (double)context.level().getGameTime()
-            + context.deltaTracker().getGameTimeDeltaPartialTick(true);
+        double now = EffectClock.now(context.level());
         var tracers = PhalanxTracerManager.snapshot(now);
         if (tracers.isEmpty()) {
             frame = Frame.EMPTY;

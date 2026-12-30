@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead.client.obscuration;
 
+import com.andye.warmod.client.EffectClock;
 import com.andye.warmod.warhead.client.render.WarheadRenderPipelines;
 import com.andye.warmod.particle.gpu.GpuParticleEngine;
 import com.andye.warmod.particle.gpu.GpuParticleEngine.EffectClass;
@@ -58,8 +59,7 @@ public final class NuclearTerrainObscurationRenderer {
             frame = Frame.EMPTY;
             return;
         }
-        double gameTime = level.getGameTime()
-            + context.deltaTracker().getGameTimeDeltaPartialTick(true);
+        double gameTime = EffectClock.now(level);
         Matrix4f viewProjection = new Matrix4f(camera.projectionMatrix)
             .mul(camera.viewRotationMatrix);
         int viewportWidth = Math.max(1, Minecraft.getInstance().getWindow().getWidth());

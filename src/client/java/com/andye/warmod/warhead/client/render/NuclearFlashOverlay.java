@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead.client.render;
 
+import com.andye.warmod.client.EffectClock;
 import com.andye.warmod.WarMod;
 import com.andye.warmod.warhead.WarheadVisualMath;
 import com.andye.warmod.warhead.WarheadPayloadType;
@@ -23,7 +24,8 @@ public final class NuclearFlashOverlay {
 				Minecraft client = Minecraft.getInstance();
 				if (client.level == null || client.player == null) return;
 				double opacity = 0;
-				long time = client.level.getGameTime();
+				double clock = EffectClock.now(client.level);
+				long time = (long) clock;
 				float partial = ticker.getGameTimeDeltaPartialTick(true);
 				Vec3 eye = client.player.getEyePosition();
 				Vec3 look = client.player.getViewVector(partial).normalize();
@@ -34,7 +36,7 @@ public final class NuclearFlashOverlay {
 					Vec3 toImpact = state.impactPosition().subtract(eye);
 					double distance = toImpact.length();
 					if (!Double.isFinite(distance) || distance < 1.0E-5) continue;
-					double age = state.ageTicks(time, partial);
+					double age = state.ageTicks(time, clock - time);
 					opacity = Math.max(opacity, WarheadVisualMath.flashOpacity(
 						age, distance, look.dot(toImpact.normalize()), state.visualScale()));
 				}

@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead.client.audio;
 
+import com.andye.warmod.client.EffectClock;
 import com.andye.warmod.acoustics.AcousticSoundRegistry;
 import com.andye.warmod.acoustics.AcousticSounds;
 import com.andye.warmod.acoustics.ModSoundEvents;
@@ -69,7 +70,7 @@ public final class ClientTerminalAudioManager {
 		activeLevel = client.level;
 		if (states.isEmpty()) return;
 		var definition = AcousticSoundRegistry.get(AcousticSounds.TERMINAL_DESCENT_RUSH_ID).orElse(null);
-		double now = client.level.getGameTime();
+		double now = EffectClock.now(client.level);
 		Vec3 listener = client.player.getEyePosition();
 		Iterator<TerminalAudioState> iterator = states.values().iterator();
 		while (iterator.hasNext()) {

@@ -59,6 +59,7 @@ import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
 public final class WarModClient implements ClientModInitializer {
 	@Override
 	public void onInitializeClient() {
+		com.andye.warmod.client.EffectClock.register();
 		ClientAcousticNetworking.register();
         com.andye.warmod.civildefence.client.CivilDefenceClient.register();
 		ClientWarheadNetworking.register();

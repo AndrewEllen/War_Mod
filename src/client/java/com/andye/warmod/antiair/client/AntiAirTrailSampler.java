@@ -14,7 +14,9 @@ public final class AntiAirTrailSampler {
     public static List<IcbmTrailSample> sample(final AntiAirVisualState state,
         final long gameTime, final double partial,
         final IcbmLongRangeRenderContext.Lod lod) {
-        if (!state.powered()) return List.of();
+        if (!state.powered() && !state.fallback()) return List.of();
+        double coast = state.fallbackAge(gameTime, partial);
+        if (coast >= 128) return List.of();
         // Join the samples with the same depth-tested ribbon as the carrier.
         // Never sample positions from before launch.
         double history = Math.min(96, state.age(gameTime, partial));
@@ -39,9 +41,14 @@ public final class AntiAirTrailSampler {
             Vec3 nozzle = center.add(axis.scale(nozzleOffset));
             float tail = Math.clamp((float)((96 - ticks) / 44), 0, 1);
             float density = tail * tail * (3 - 2 * tail);
+            // Keep exhaust where it was emitted. The unpowered body only
+            // sheds a short, fading condensation wake as it passes the target.
+            float plume = 1.0F - Math.clamp((float) ((coast - ticks) / 6), 0, 1);
+            float vapor = 0.55F * Math.clamp((float) ((128 - coast) / 72), 0, 1);
+            density *= plume + (1.0F - plume) * vapor;
             result.add(new IcbmTrailSample(nozzle, ticks, 0.82F, Vec3.ZERO,
                 (float)((state.seed() & 255) + (state.age(gameTime, partial) - ticks) * 0.63),
-                0.58F, density));
+                0.58F * plume, density));
         }
         return List.copyOf(result);
     }

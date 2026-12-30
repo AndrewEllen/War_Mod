@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead.client;
 
+import com.andye.warmod.client.EffectClock;
 import com.andye.warmod.warhead.client.audio.TerminalRushLoopSound;
 import com.andye.warmod.acoustics.ModSoundEvents;
 import com.andye.warmod.acoustics.client.ExplosionShakeManager;
@@ -128,8 +129,8 @@ public final class ClientWarheadVisualManager {
 
 	public synchronized void tick(final Minecraft client) {
 		if (!this.ensureCurrentLevel(client.level)) return;
-		long gameTime = client.level.getGameTime();
-		TerrainSurfaceCache.INSTANCE.beginTick(client.level, gameTime);
+		long gameTime = EffectClock.tick(client.level);
+		TerrainSurfaceCache.INSTANCE.beginTick(client.level, client.level.getGameTime());
 		ClientDebrisBatchManager.INSTANCE.tick(client.level, gameTime);
 
 		Iterator<Map.Entry<UUID, WarheadVisualState>> warheadIterator = this.activeWarheads.entrySet().iterator();

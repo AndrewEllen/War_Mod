@@ -115,8 +115,7 @@ public final class WarheadVisualState {
         // One wait packet covers the whole stall. Freeze emission as well as the
         // mesh until the server supplies the final paused tick count on resume.
         if (waiting) return Math.max(0.0, correctionStartGameTime - launchGameTime - pausedSimulationTicks);
-        return Math.max(0.0, time - launchGameTime - pausedSimulationTicks)
-            + Math.max(0.0, Math.min(1.0, partial));
+        return Math.max(0.0, time - launchGameTime - pausedSimulationTicks + Math.clamp(partial, 0.0, 1.0));
     }
 
     /** Use the same emission ticks on both sides of impact. Never project smoke

@@ -1,5 +1,6 @@
 package com.andye.warmod.icbm.client.render;
 
+import com.andye.warmod.client.EffectClock;
 import com.andye.warmod.WarMod;
 import com.andye.warmod.client.model.BlockbenchModelRenderType;
 import com.andye.warmod.icbm.IcbmTrajectory;
@@ -52,8 +53,9 @@ public final class IcbmWorldRenderer {
 		if (level == null || camera == null || camera.pos == null) { frame = Frame.EMPTY; return; }
 		Vec3 cameraPos = camera.pos;
 		Quaternionf orientation = camera.orientation == null ? new Quaternionf() : new Quaternionf(camera.orientation);
-		long time = level.getGameTime();
-		double partial = context.deltaTracker().getGameTimeDeltaPartialTick(true);
+		double flightTime = EffectClock.now(level);
+		long time = (long) flightTime;
+		double partial = flightTime - time;
 		ClientIcbmVisualManager.Snapshot snapshot = ClientIcbmVisualManager.INSTANCE.snapshot(level);
 		IcbmLaunchGroundSmokeManager.Snapshot cloudSnapshot =
 			IcbmLaunchGroundSmokeManager.INSTANCE.snapshot(level);
@@ -89,6 +91,7 @@ public final class IcbmWorldRenderer {
 		}
 		List<StageFrame> stages = new ArrayList<>();
 		for (SpentIcbmStageState state : snapshot.spentStages()) {
+			if (time < state.separationGameTime()) continue;
 			Vec3 position = state.position(time, partial);
 			if (!position.isFinite()) continue;
 			IcbmLongRangeRenderContext renderContext = IcbmLongRangeRenderContext.create(cameraPos, position, camera.depthFar);

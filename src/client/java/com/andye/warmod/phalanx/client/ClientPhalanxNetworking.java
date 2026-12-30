@@ -1,5 +1,6 @@
 package com.andye.warmod.phalanx.client;
 
+import com.andye.warmod.client.EffectClock;
 import com.andye.warmod.phalanx.network.ClientboundPhalanxImpactPayload;
 import com.andye.warmod.phalanx.network.ClientboundPhalanxShotPayload;
 import com.andye.warmod.phalanx.network.ClientboundPhalanxStatePayload;
@@ -14,7 +15,7 @@ public final class ClientPhalanxNetworking {
         if (registered) return;
         ClientPlayNetworking.registerGlobalReceiver(ClientboundPhalanxShotPayload.TYPE, (payload, context) -> {
             double time = context.client().level == null ? 0.0 : context.client().level.getGameTime();
-            PhalanxTracerManager.shot(payload, (long)time);
+            PhalanxTracerManager.shot(payload, context.client().level == null ? 0.0 : EffectClock.now(context.client().level));
             ClientPhalanxStateManager.INSTANCE.markShot(payload.turretId(), time);
             if (context.client().player != null)
                 ExplosionShakeManager.INSTANCE.addPhalanxRecoil(

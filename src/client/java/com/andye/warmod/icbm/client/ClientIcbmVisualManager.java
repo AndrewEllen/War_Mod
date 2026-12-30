@@ -1,5 +1,6 @@
 package com.andye.warmod.icbm.client;
 
+import com.andye.warmod.client.EffectClock;
 import com.andye.warmod.icbm.IcbmConstants;
 import com.andye.warmod.icbm.network.ClientboundIcbmGuidanceUpdatePayload;
 import com.andye.warmod.icbm.network.ClientboundIcbmLaunchPayload;
@@ -56,13 +57,13 @@ public final class ClientIcbmVisualManager {
         if (state == null) return;
         trim(retainedTrails, IcbmConstants.MAX_ACTIVE_CLIENT_ICBMS);
         double end = Math.min(state.flightPlan().separationTick(),
-            state.elapsed(activeLevel.getGameTime(), 0));
+            state.elapsed(EffectClock.tick(activeLevel), 0));
         retainedTrails.put(id, new RetainedTrail(state, end));
     }
 
     public synchronized void tick(final Minecraft client) {
         if (!ensure(client.level)) return;
-        long time = client.level.getGameTime();
+        long time = EffectClock.tick(client.level);
         for (IcbmVisualState missile : activeMissiles.values()) {
             SpentIcbmStageState stage = missile.releaseBooster(time);
             if (stage == null) continue;

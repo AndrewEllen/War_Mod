@@ -7,6 +7,16 @@ import org.junit.jupiter.api.Test;
 
 final class BlastPropagationTimingTest {
     @Test
+    void highInterceptionsArriveAfterTheFlashAndFadeOutBeyondGroundBlastRange() {
+        double speed = AcousticSounds.propagationSpeed(AcousticSounds.INTERCEPTION_ID);
+        assertEquals(107, AcousticPropagation.delayTicks(1829, speed));
+        assertEquals(1.0, AcousticAttenuation.interceptionFade(1536, 2304));
+        assertTrue(AcousticAttenuation.interceptionFade(1829, 2304) > 0.5);
+        assertEquals(0.5, AcousticAttenuation.interceptionFade(1920, 2304), 1.0e-8);
+        assertEquals(0.0, AcousticAttenuation.interceptionFade(2304, 2304));
+    }
+
+    @Test
     void explosionAndImpactAudioArriveOnTheVisibleFrontForBothClocks() {
         for (boolean nuclear : new boolean[]{false, true}) {
             double clock = nuclear ? WarheadVisualMath.NUCLEAR_TIME_SCALE : 1;

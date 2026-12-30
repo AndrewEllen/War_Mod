@@ -220,9 +220,11 @@ public final class WarheadImpactService {
 		} else if (effect == WarheadEffectProfile.ANTI_AIR_LAUNCH_FAILURE) {
 			TestExplosionService.createExplosion(level, null, pos, 7.0F);
 		}
-		AcousticEngine.playSound(level, pos,
-			effect == WarheadEffectProfile.ANTI_AIR_SAFE_SELF_DESTRUCT
-				? AcousticSounds.TACTICAL_HE_EXPLOSION_ID : AcousticSounds.LARGE_EXPLOSION_ID,
+		AcousticEngine.playSound(level, pos, switch (effect) {
+			case ANTI_AIR_INTERCEPTION -> AcousticSounds.INTERCEPTION_ID;
+			case ANTI_AIR_SAFE_SELF_DESTRUCT -> AcousticSounds.TACTICAL_HE_EXPLOSION_ID;
+			default -> AcousticSounds.LARGE_EXPLOSION_ID;
+		},
 			SoundSource.BLOCKS,
 			effect == WarheadEffectProfile.ANTI_AIR_SAFE_SELF_DESTRUCT ? 0.25F : 0.55F,
 			effect == WarheadEffectProfile.ANTI_AIR_SAFE_SELF_DESTRUCT ? 1.25F : 1.1F);

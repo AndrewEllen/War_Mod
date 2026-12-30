@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead.client.render;
 
+import com.andye.warmod.client.EffectClock;
 import com.andye.warmod.fire.client.ClientFireLighting;
 import com.andye.warmod.warhead.client.WarheadVisualTiming;
 import com.andye.warmod.warhead.client.BlastGust;
@@ -110,8 +111,9 @@ public final class WarheadWorldRenderer {
         Vec3 cameraPosition = camera.pos;
         Quaternionf cameraOrientation = camera.orientation == null
             ? new Quaternionf() : new Quaternionf(camera.orientation);
-        long gameTime = level.getGameTime();
-        double partialTick = context.deltaTracker().getGameTimeDeltaPartialTick(true);
+        double clock = EffectClock.now(level);
+        long gameTime = (long) clock;
+        double partialTick = clock - gameTime;
         ClientWarheadVisualManager.Snapshot snapshot =
             ClientWarheadVisualManager.INSTANCE.snapshot(level);
 

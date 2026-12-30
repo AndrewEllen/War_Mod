@@ -10,6 +10,12 @@ public final class AcousticAttenuation {
 	private AcousticAttenuation() {
 	}
 
+	/** Preserve the near mix, then taper smoothly to silence across the last third. */
+	public static double interceptionFade(double distance, double maximum) {
+		double remaining = Math.clamp(3.0 * (1.0 - distance / maximum), 0.0, 1.0);
+		return remaining * remaining * (3.0 - 2.0 * remaining);
+	}
+
 	public static double gain(final double distanceBlocks, final AcousticDistanceSound sound, final float eventVolume) {
 		if (!Double.isFinite(distanceBlocks) || distanceBlocks < 0.0) {
 			throw new IllegalArgumentException("distanceBlocks must be finite and non-negative");

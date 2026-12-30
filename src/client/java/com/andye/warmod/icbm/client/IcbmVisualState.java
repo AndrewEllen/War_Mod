@@ -67,8 +67,7 @@ public final class IcbmVisualState {
     }
 
     public double elapsed(final long time, final double partial) {
-        return Math.max(0, time - flightPlan.launchGameTime())
-            + Math.max(0, Math.min(1, partial));
+        return Math.max(0, time - flightPlan.launchGameTime() + Math.clamp(partial, 0.0, 1.0));
     }
     public Vec3 position(final long time, final double partial) {
         return IcbmTrajectory.position(flightPlan, elapsed(time, partial));

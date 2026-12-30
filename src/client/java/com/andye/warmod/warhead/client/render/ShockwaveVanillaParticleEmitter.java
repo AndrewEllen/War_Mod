@@ -1,5 +1,6 @@
 package com.andye.warmod.warhead.client.render;
 
+import com.andye.warmod.client.EffectClock;
 import com.andye.warmod.warhead.WarheadEffectProfile;
 import com.andye.warmod.warhead.WarheadPayloadType;
 import com.andye.warmod.warhead.WarheadVisualMath;
@@ -45,7 +46,7 @@ public final class ShockwaveVanillaParticleEmitter {
             ACTIVE_IDS.clear();
             return;
         }
-        long gameTime = level.getGameTime();
+        long gameTime = EffectClock.tick(level);
         ClientWarheadVisualManager.Snapshot snapshot =
             ClientWarheadVisualManager.INSTANCE.snapshot(level);
         ACTIVE_IDS.clear();

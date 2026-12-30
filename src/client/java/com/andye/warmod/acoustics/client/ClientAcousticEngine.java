@@ -1,5 +1,6 @@
 package com.andye.warmod.acoustics.client;
 
+import com.andye.warmod.client.EffectClock;
 import com.andye.warmod.WarMod;
 import com.andye.warmod.acoustics.AcousticSoundRegistry;
 import com.andye.warmod.acoustics.AcousticSounds;
@@ -64,7 +65,7 @@ public final class ClientAcousticEngine {
 		}
 		if (activeLevel != null && activeLevel != clientLevel) clear();
 		activeLevel = clientLevel;
-		clientTick = clientLevel.getGameTime();
+		clientTick = EffectClock.tick(clientLevel);
 		ShockwaveHearingManager.INSTANCE.tick(minecraft, clientTick);
 		ExplosionShakeManager.INSTANCE.tick(clientTick);
 		processPending(clientLevel, listener);
@@ -97,7 +98,7 @@ public final class ClientAcousticEngine {
 				continue;
 			}
 
-			long elapsedTicks = clientLevel.getGameTime() - payload.emissionGameTime();
+			long elapsedTicks = clientTick - payload.emissionGameTime();
 			Vec3 sourcePosition = pending.sourcePosition();
 			Vec3 listenerEyePosition = listener.getEyePosition();
 			double listenerDistance = listenerEyePosition.distanceTo(sourcePosition);
@@ -130,6 +131,14 @@ public final class ClientAcousticEngine {
 
 		double unobstructedGain = AcousticAttenuation.gain(
 			listenerDistance, distanceSound, payload.volume());
+		// High bursts can be visible well beyond the normal ground blast radius.
+		// Fade the distant report before it can consume a probe or echo slot.
+		boolean intercept = payload.definitionId().equals(AcousticSounds.INTERCEPTION_ID);
+		if (intercept) {
+			unobstructedGain *= AcousticAttenuation.interceptionFade(
+				listenerDistance, definition.maximumDistanceBlocks());
+			if (unobstructedGain < definition.minimumAudibleGain()) return;
+		}
 		AcousticEnvironment environment = AcousticEnvironmentCache.INSTANCE.probe(activeLevel,
 			sourcePosition, listenerEyePosition, definition.responseProfile(), clientTick);
 		double transmissionGain = environment.transmissionGain(definition.responseProfile());
@@ -155,6 +164,7 @@ public final class ClientAcousticEngine {
 				payload.randomSeed() ^ playbackSound.soundEventId().hashCode(), false));
 
 			if ((payload.definitionId().equals(AcousticSounds.LARGE_EXPLOSION_ID)
+				|| (intercept && listenerDistance <= AcousticSounds.GROUND_BLAST_RANGE)
 				|| payload.definitionId().equals(AcousticSounds.NUCLEAR_EXPLOSION_ID))
 				&& !com.andye.warmod.warhead.client.ClientWarheadVisualManager.INSTANCE
 					.ownsPressureImpulse(payload.randomSeed(), sourcePosition)) {

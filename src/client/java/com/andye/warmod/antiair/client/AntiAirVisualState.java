@@ -49,7 +49,9 @@ public final class AntiAirVisualState {
 
     public Vec3 position(long time, double partial) {
         double now = time + partial;
-        if (coasting() && fallbackStartPosition != null && fallbackStartVelocity != null)
+        // A trail samples earlier flight phases even after the engine cuts out.
+        if (coasting() && fallbackStartPosition != null && fallbackStartVelocity != null
+            && now >= fallbackStartGameTime)
             return AntiAirFallbackTrajectory.positionAt(fallbackStartPosition, fallbackStartVelocity, now - fallbackStartGameTime);
         if (route != null && now >= routeLockTime) return route.position(now - routeLockTime);
         return AntiAirTrajectory.boostPosition(launch.launchPosition(), launch.burnoutPosition(),
@@ -57,7 +59,7 @@ public final class AntiAirVisualState {
     }
 
     public Vec3 velocity(long time, double partial) {
-        if (coasting() && fallbackStartVelocity != null)
+        if (coasting() && fallbackStartVelocity != null && time + partial >= fallbackStartGameTime)
             return AntiAirFallbackTrajectory.velocityAt(fallbackStartVelocity, time + partial - fallbackStartGameTime);
         return position(time, partial + .1).subtract(position(time, partial - .1)).scale(5.0);
     }

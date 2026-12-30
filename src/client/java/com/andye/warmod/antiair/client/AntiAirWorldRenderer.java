@@ -1,10 +1,33 @@
 package com.andye.warmod.antiair.client;
+import com.andye.warmod.client.EffectClock;
 import com.andye.warmod.icbm.client.IcbmTrailSample;
 import com.andye.warmod.antiair.client.render.AntiAirMissileMesh;import com.andye.warmod.client.model.BlockbenchModelRenderType;import com.andye.warmod.icbm.client.render.*;import com.andye.warmod.warhead.client.render.*;import com.mojang.blaze3d.vertex.PoseStack;import java.util.*;import net.fabricmc.fabric.api.client.rendering.v1.level.*;import net.minecraft.client.multiplayer.ClientLevel;import net.minecraft.client.renderer.state.level.CameraRenderState;import net.minecraft.core.BlockPos;import net.minecraft.util.LightCoordsUtil;import net.minecraft.world.phys.Vec3;import org.joml.*;
 public final class AntiAirWorldRenderer{
  private static volatile Frame frame=Frame.EMPTY;private static boolean registered;private AntiAirWorldRenderer(){}
  public static void register(){if(registered)return;LevelExtractionEvents.END_EXTRACTION.register(AntiAirWorldRenderer::extract);LevelRenderEvents.COLLECT_SUBMITS.register(AntiAirWorldRenderer::render);registered=true;}
- private static void extract(LevelExtractionContext context){ClientLevel level=context.level();CameraRenderState camera=context.levelState().cameraRenderState;if(level==null||camera==null||camera.pos==null){frame=Frame.EMPTY;return;}Quaternionf orientation=camera.orientation==null?new Quaternionf():new Quaternionf(camera.orientation);long time=level.getGameTime();double partial=context.deltaTracker().getGameTimeDeltaPartialTick(true);List<Missile> missiles=new ArrayList<>();for(var state:ClientAntiAirVisualManager.INSTANCE.snapshot()){Vec3 position=state.position(time,partial),velocity=state.velocity(time,partial);if(!position.isFinite()||!velocity.isFinite())continue;var rc=IcbmLongRangeRenderContext.create(camera.pos,position,camera.depthFar);missiles.add(new Missile(position,velocity,state.variant(),state.seed(),state.phase(),state.powered(),state.fallback(),state.fallbackAge(time,partial),rc,AntiAirTrailSampler.sample(state,time,partial,rc.lod()),light(level,position),time+partial));}frame=new Frame(camera.pos,orientation,List.copyOf(missiles));}
+    private static void extract(LevelExtractionContext context) {
+        ClientLevel level = context.level();
+        CameraRenderState camera = context.levelState().cameraRenderState;
+        if (level == null || camera == null || camera.pos == null) {
+            frame = Frame.EMPTY;
+            return;
+        }
+        Quaternionf orientation = camera.orientation == null ? new Quaternionf() : new Quaternionf(camera.orientation);
+        double clock = EffectClock.now(level);
+        long time = (long) clock;
+        double partial = clock - time;
+        List<Missile> missiles = new ArrayList<>();
+        for (var state : ClientAntiAirVisualManager.INSTANCE.snapshot()) {
+            Vec3 position = state.position(time, partial);
+            Vec3 velocity = state.velocity(time, partial);
+            if (!position.isFinite() || !velocity.isFinite()) continue;
+            var rc = IcbmLongRangeRenderContext.create(camera.pos, position, camera.depthFar);
+            missiles.add(new Missile(position, velocity, state.variant(), state.seed(), state.phase(),
+                state.powered(), state.fallback(), state.fallbackAge(time, partial), rc,
+                AntiAirTrailSampler.sample(state, time, partial, rc.lod()), light(level, position), clock));
+        }
+        frame = new Frame(camera.pos, orientation, List.copyOf(missiles));
+    }
 
     private static void render(LevelRenderContext context) {
         Frame current = frame;
@@ -28,14 +51,14 @@ public final class AntiAirWorldRenderer{
             }
             if (missile.fallback) renderFallbackAtmosphere(context, stack, missile);
             stack.popPose();
-            if (!missile.thrust) continue;
+            if (!missile.thrust && !missile.fallback) continue;
             if (transform.actualDistance() > 450) {
                 stack.pushPose();
                 stack.translate(relative.x, relative.y, relative.z);
                 stack.mulPose(current.orientation);
                 collector.submitCustomGeometry(stack, IcbmRenderPipelines.glint(),
                     (pose, buffer) -> IcbmExhaustRenderer.renderGlint(pose, buffer,
-                        transform.actualDistance(), compression, true, 0, 0));
+                        transform.actualDistance(), compression, missile.thrust, 0, 0));
                 stack.popPose();
             }
             if (missile.trail.size() > 1) {
