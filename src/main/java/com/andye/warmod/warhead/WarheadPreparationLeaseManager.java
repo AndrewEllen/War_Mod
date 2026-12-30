@@ -252,6 +252,7 @@ public final class WarheadPreparationLeaseManager {
         state.loads.remove(packed);
         state.pendingLoads.remove(packed);
         if (state.ticketed.remove(packed)) {
+            WarheadPreparedCommitManager.releasing(level, packed);
             level.getChunkSource().removeTicketWithRadius(
                 WarheadPreparationTicketType.WARHEAD_PREPARATION,
                 ChunkPos.unpack(packed), 0);

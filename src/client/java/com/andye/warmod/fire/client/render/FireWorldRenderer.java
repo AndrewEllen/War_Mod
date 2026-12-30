@@ -555,16 +555,15 @@ public final class FireWorldRenderer {
         private static final long CACHE_TICKS = 40L;
         private final Map<Long, CachedOcclusion> cells = new HashMap<>();
         private ClientLevel cachedLevel;
-        private long cameraCell = Long.MIN_VALUE;
+        private Vec3 cacheOrigin;
         private long gameTick;
         private int probesRemaining;
 
         private void begin(final ClientLevel level, final Vec3 camera, final long now) {
-            long nextCameraCell = BlockPos.asLong(
-                (int)Math.floor(camera.x * 2), (int)Math.floor(camera.y * 2),
-                (int)Math.floor(camera.z * 2));
-            if (cachedLevel != level || cameraCell != nextCameraCell) {
-                cells.clear(); cachedLevel = level; cameraCell = nextCameraCell;
+            // Anchor at the last reset. Small shake either side of a grid line
+            // no longer clears all nine-ray results. Real movement accumulates.
+            if (cachedLevel != level || cacheOrigin == null || cacheOrigin.distanceToSqr(camera) > 0.25) {
+                cells.clear(); cachedLevel = level; cacheOrigin = camera;
             }
             gameTick = now;
             probesRemaining = PROBES_PER_FRAME;

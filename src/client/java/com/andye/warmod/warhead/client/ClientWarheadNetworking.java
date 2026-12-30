@@ -31,6 +31,7 @@ public final class ClientWarheadNetworking {
 			ClientTerminalAudioManager.INSTANCE.acceptLaunch(payload);
 		});
 		ClientPlayNetworking.registerGlobalReceiver(ClientboundWarheadImpactPayload.TYPE, (payload, context) -> {
+			VoxyBlastBridge.contact(payload);
 			ClientPerformanceTelemetry.markImpactAccepted(payload.warheadId());
 			ClientWarheadVisualManager.INSTANCE.acceptImpact(payload);
 			ClientTerminalAudioManager.INSTANCE.acceptImpact(payload.warheadId());
@@ -54,6 +55,7 @@ public final class ClientWarheadNetworking {
 				long callbackStarted = System.nanoTime();
 				if (payload.isWellFormed()) {
 					BlastBiomeRefresh.flush(context.client());
+					VoxyBlastBridge.complete(context.client().level, payload.impactId());
 					ClientPerformanceTelemetry.acceptTerrainCommit(payload, callbackStarted);
 					ClientPlayNetworking.send(
 					new ServerboundWarheadTerrainCommitAckPayload(

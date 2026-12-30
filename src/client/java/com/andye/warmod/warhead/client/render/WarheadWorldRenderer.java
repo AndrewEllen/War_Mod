@@ -38,7 +38,8 @@ import com.andye.warmod.particle.gpu.GpuParticleEngine.VisualLayer;
 import com.andye.warmod.diagnostics.client.ClientPerformanceTelemetry;
 import com.mojang.blaze3d.vertex.PoseStack;
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.Map;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -155,6 +156,7 @@ public final class WarheadWorldRenderer {
             GroundRippleRenderer.collectHeat(heat, view, center.subtract(cameraPosition),
                 1.24F * strength, strength * 0.65F, (float)((gameTime % 65536 + partialTick) * 0.11));
         }
+        var clouds = cloudGroups(visibleImpacts, preview, gameTime, partialTick);
         var overlap = new BlastOverlap();
         for (ImpactVisualState state : visibleImpacts) {
             boolean rehearsal = preview != null && state == preview.state();
@@ -208,6 +210,11 @@ public final class WarheadWorldRenderer {
                 cloudRadius = Math.max(cloudRadius,
                     1.45 * WarheadVisualMath.flashRadius(age, distance, state.visualScale()));
             }
+            CloudCluster group = clouds.get(state.warheadId());
+            if (group != null && group.sources().size() > 1) {
+                cloudRadius = Math.max(cloudRadius, NuclearCloudDynamics.capHeight(age, group.visualScale())
+                    + NuclearCloudDynamics.capRadius(age, group.visualScale()) * 1.8 + 240);
+            }
             boolean nearWake = nuclear && GroundDustFrontRenderer.nearWake(distance, age, yieldRadiusScale);
             double visibleRadius = Math.max(cloudRadius,
                 groundDistance > 0.0 && age < WarheadVisualMath.airShockwaveDurationTicks(yieldRadiusScale)
@@ -244,7 +251,7 @@ public final class WarheadWorldRenderer {
             impacts.add(new ImpactFrame(state.warheadId(), state.impactPosition(), age,
                 state.visualScale(), state.visualSeed(), state.payloadType(),
                 state.effectProfile(), rehearsal || ClientWarheadVisualManager.INSTANCE
-                    .shouldRenderVolumetrics(state.warheadId()), state.profile(), impactLod,
+                    .shouldRenderVolumetrics(state.warheadId()), group, state.profile(), impactLod,
                 local, slice, state.terrainShockfrontField().snapshotSpokes(), dustNodes,
                 nuclear ? GroundDustFrontRenderer.cloud(level, state.impactPosition(), cameraPosition,
                     state.visualSeed(), state.visualScale(), age, yieldRadiusScale, slice) : List.of(),
@@ -519,10 +526,9 @@ public final class WarheadWorldRenderer {
         // long white segments across gaps in the canopy and steep valleys.
         poseStack.popPose();
 
-        CloudCluster cloud = impact.payloadType() == WarheadPayloadType.NUCLEAR
-            ? cloudCluster(frame.impacts(), impact) : null;
-        boolean renderCloud = impact.renderVolumetrics()
-            && (cloud == null || cloud.leaderId().equals(impact.id()));
+        CloudCluster cloud = impact.cloud();
+        boolean renderCloud = impact.payloadType() == WarheadPayloadType.NUCLEAR
+            ? cloud != null : impact.renderVolumetrics();
 
         poseStack.pushPose();
         Vec3 actual = impact.position().subtract(frame.cameraPosition());
@@ -593,7 +599,7 @@ public final class WarheadWorldRenderer {
                         }
                     });
             }
-            if (impact.ageTicks() < WarheadVisualMath.FLASH_TICKS && (renderCloud || cloud.sources().size() == 1)) {
+            if (impact.ageTicks() < WarheadVisualMath.FLASH_TICKS && renderCloud) {
                 double distance = transform.actualDistance();
                 SubmitNodeCollector.CustomGeometryRenderer glare = (pose, buffer) ->
                     NuclearFlashRenderer.render(pose, buffer, impact.ageTicks(), distance,
@@ -922,46 +928,70 @@ public final class WarheadWorldRenderer {
         }
     }
 
-    private static CloudCluster cloudCluster(final List<ImpactFrame> impacts,
-        final ImpactFrame anchor) {
-        float anchorRadiusScale = WarheadYieldScaling.radiusScale(
-            anchor.payloadType(), anchor.visualScale());
-        double mergeRadius = 82.0 * Math.max(0.55, anchorRadiusScale);
-        ArrayList<ImpactFrame> members = new ArrayList<>();
-        for (ImpactFrame candidate : impacts) {
-            if (candidate.payloadType() != WarheadPayloadType.NUCLEAR
-                || candidate.effectProfile() != anchor.effectProfile()) continue;
-            float candidateScale = WarheadYieldScaling.radiusScale(
-                candidate.payloadType(), candidate.visualScale());
-            double candidateMerge = Math.max(mergeRadius, 82.0 * candidateScale);
-            if (Math.abs(candidate.ageTicks() - anchor.ageTicks()) > 180.0
-                || candidate.position().distanceToSqr(anchor.position())
-                    > candidateMerge * candidateMerge) continue;
-            members.add(candidate);
+    // Assign each source exactly once, before frustum culling. A chain A-B-C
+    // must never count B twice or let one local leader hide another's sources.
+    static Map<UUID, CloudCluster> cloudGroups(List<ImpactVisualState> impacts,
+            WarheadEffectPreview.Sample preview, long gameTime, double partialTick) {
+        var clouds = new HashMap<UUID, CloudCluster>();
+        var slots = new ArrayList<CloudGroup>();
+        for (ImpactVisualState impact : impacts) {
+            if (impact.payloadType() != WarheadPayloadType.NUCLEAR) continue;
+            boolean rehearsal = preview != null && impact == preview.state();
+            if (!rehearsal && impact.isExpired(gameTime, partialTick)) continue;
+            double age = rehearsal ? preview.age()
+                : WarheadVisualTiming.age(impact.payloadType(), impact.ageTicks(gameTime, partialTick));
+            var candidate = new CloudGroup(impact, age);
+            CloudGroup leader = candidate;
+            for (var slot : slots) {
+                if (slot.accepts(candidate)) {
+                    leader = slot;
+                    break;
+                }
+            }
+            if (leader == candidate) slots.add(leader);
+            leader.add(impact, age);
         }
-        if (members.isEmpty()) members.add(anchor);
-        members.sort(Comparator.comparing(ImpactFrame::id));
+        for (var group : slots) clouds.put(group.anchor.warheadId(), group.cluster());
+        return clouds;
+    }
 
-        ImpactFrame leader = members.stream().filter(ImpactFrame::renderVolumetrics)
-            .findFirst().orElse(members.getFirst());
-        double volume = 0.0;
-        double maximumScale = 0.01;
-        ArrayList<NuclearCloudSource> sources = new ArrayList<>(members.size());
-        sources.add(new NuclearCloudSource.Basic(Vec3.ZERO, leader.ageTicks(),
-            leader.visualScale(), leader.visualSeed()));
-        for (ImpactFrame member : members) {
-            double memberScale = Math.max(0.05, member.visualScale());
-            volume += memberScale * memberScale * memberScale;
-            maximumScale = Math.max(maximumScale, memberScale);
-            if (member.id().equals(leader.id())) continue;
-            sources.add(new NuclearCloudSource.Basic(
-                member.position().subtract(leader.position()), member.ageTicks(),
-                member.visualScale(), member.visualSeed()));
+    private static final class CloudGroup {
+        final ImpactVisualState anchor;
+        final double age, radius;
+        final ArrayList<NuclearCloudSource> sources = new ArrayList<>();
+        double volume, largest;
+
+        CloudGroup(ImpactVisualState anchor, double age) {
+            this.anchor = anchor;
+            this.age = age;
+            radius = 82.0 * Math.max(0.55, WarheadYieldScaling.radiusScale(
+                anchor.payloadType(), anchor.visualScale()));
         }
-        float mergedScale = (float) Math.min(maximumScale * 1.90, Math.cbrt(volume));
-        return new CloudCluster(leader.id(), leader.ageTicks(), mergedScale,
-            leader.visualSeed(), leader.profile(), leader.ambientWind(),
-            List.copyOf(sources));
+
+        boolean accepts(CloudGroup other) {
+            return anchor.effectProfile() == other.anchor.effectProfile()
+                && withinCloud(age, anchor.impactPosition(), radius,
+                    other.age, other.anchor.impactPosition(), other.radius);
+        }
+
+        void add(ImpactVisualState source, double sourceAge) {
+            double scale = Math.max(0.05, source.visualScale());
+            volume += scale * scale * scale;
+            largest = Math.max(scale, largest);
+            sources.add(new NuclearCloudSource.Basic(source.impactPosition().subtract(anchor.impactPosition()),
+                sourceAge, source.visualScale(), source.visualSeed()));
+        }
+
+        CloudCluster cluster() {
+            return new CloudCluster(age, (float)Math.min(largest * 1.90, Math.cbrt(volume)),
+                anchor.visualSeed(), anchor.profile(), anchor.ambientWind(), List.copyOf(sources));
+        }
+    }
+
+    static boolean withinCloud(double age, Vec3 center, double radius,
+                               double otherAge, Vec3 other, double otherRadius) {
+        double reach = Math.max(radius, otherRadius);
+        return Math.abs(age - otherAge) <= 180 && center.distanceToSqr(other) <= reach * reach;
     }
 
     public static DebugSnapshot debugSnapshot() {
@@ -1097,14 +1127,14 @@ public final class WarheadWorldRenderer {
 
     private record ImpactFrame(UUID id, Vec3 position, double ageTicks,
         float visualScale, long visualSeed, WarheadPayloadType payloadType,
-        WarheadEffectProfile effectProfile, boolean renderVolumetrics,
+        WarheadEffectProfile effectProfile, boolean renderVolumetrics, CloudCluster cloud,
         WarheadClientVisualProfile profile, WarheadMesh.Lod lod,
         BlastView view, BlastOverlap.Slice slice, List<TerrainShockfrontSpoke> shockfrontSpokes,
         List<TerrainShockfrontNode> dustNodes, List<GroundDustFrontRenderer.Crest> crest,
         List<BlastDustField.Parcel> dustField, Vec3 ambientWind, long gameTime,
         double rawGroundDistance, double groundDistance, List<IcbmTrailSample> wake) { }
 
-    private record CloudCluster(UUID leaderId, double ageTicks, float visualScale,
+    record CloudCluster(double ageTicks, float visualScale,
         long visualSeed, WarheadClientVisualProfile profile,
         Vec3 ambientWind, List<NuclearCloudSource> sources) { }
 

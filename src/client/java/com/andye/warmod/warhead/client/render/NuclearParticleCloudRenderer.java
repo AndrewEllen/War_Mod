@@ -260,6 +260,25 @@ public final class NuclearParticleCloudRenderer {
 
     private enum Pass { HOT_FIRE, COOL_FIRE, SMOKE, CLOUD }
 
+    // One octant suffices. Interpolate in sector coordinates so the billow
+    // field stays continuous across octants (including the wrap at 64).
+    private static final float[] OCTANT = new float[1025];
+    static {
+        for (int i = 0; i < OCTANT.length; i++)
+            OCTANT[i] = (float)(Math.atan(i / 1024.0) * (32.0 / Math.PI));
+    }
+
+    static float billowSector(float x, float z) {
+        float ax = Math.abs(x), az = Math.abs(z);
+        if (ax + az == 0) return 32;
+        float t = Math.min(ax, az) / Math.max(ax, az) * 1024;
+        int i = Math.min((int)t, 1023);
+        float angle = Mth.lerp(t - i, OCTANT[i], OCTANT[i + 1]);
+        if (az > ax) angle = 16 - angle;
+        if (x < 0) angle = 32 - angle;
+        return 32 + Math.copySign(angle, z);
+    }
+
     private static final class Field {
         private static final byte REGION_FIREBALL = 0;
         private static final byte REGION_STEM = 1;
@@ -697,8 +716,7 @@ public final class NuclearParticleCloudRenderer {
                 float tangentZ = radialX;
                 float billow = 0;
                 if (region[index] != REGION_FIREBALL && region[index] != REGION_BASE) {
-                    float sectorPosition = (float) ((Math.atan2(radialZ, radialX) + Math.PI)
-                        * 64.0 / (Math.PI * 2.0));
+                    float sectorPosition = billowSector(radialX, radialZ);
                     int sector = Math.min(63, (int) sectorPosition);
                     billow = Mth.lerp(sectorPosition - sector, billows[sector], billows[sector + 1]);
                 }

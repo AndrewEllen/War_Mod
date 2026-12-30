@@ -8,6 +8,7 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -483,18 +484,15 @@ public final class WarheadPreparationCoordinator {
         final LevelState levelState, final Preparation preparation,
         final int budget, final long deadline) {
         int captured = 0;
-        int inspected = 0;
-        while (captured < budget && inspected < preparation.snapshotOrder.size()
-            && System.nanoTime() < deadline) {
-            if (preparation.snapshotCursor >= preparation.snapshotOrder.size()) {
-                preparation.snapshotCursor = 0;
+        var waiting = preparation.awaitingCapture;
+        int remaining = waiting.size();
+        while (captured < budget && remaining-- > 0 && System.nanoTime() < deadline) {
+            long packed = waiting.dequeueLong();
+            if (preparation.coverageFailureChunks.contains(packed)) continue;
+            if (!WarheadPreparationLeaseManager.chunkReady(level, preparation.id, packed)) {
+                waiting.enqueue(packed);
+                continue;
             }
-            long packed = preparation.snapshotOrder.getLong(preparation.snapshotCursor++);
-            inspected++;
-            if (preparation.snapshots.containsKey(packed)
-                || preparation.publishedRevisions.containsKey(packed)
-                || preparation.coverageFailureChunks.contains(packed)
-                || !WarheadPreparationLeaseManager.chunkReady(level, preparation.id, packed)) continue;
             WarheadChunkSnapshot snapshot = cachedSnapshot(level, levelState, preparation, packed);
             if (snapshot == null) {
                 long snapshotStarted = WarModPerformanceDiagnostics.begin();
@@ -503,7 +501,10 @@ public final class WarheadPreparationCoordinator {
                 WarModPerformanceDiagnostics.record(
                     WarModPerformanceDiagnostics.Subsystem.WARHEAD_SNAPSHOT_CAPTURE,
                     snapshotStarted);
-                if (snapshot == null) continue;
+                if (snapshot == null) {
+                    waiting.enqueue(packed);
+                    continue;
+                }
                 try {
                     snapshot.preflightCoverage();
                 } catch (WarheadSnapshotIncompleteException failure) {
@@ -903,7 +904,7 @@ public final class WarheadPreparationCoordinator {
         private long expectedImpactTick;
         private long expiresAt;
         private volatile long generation;
-        private int snapshotCursor;
+        private final LongArrayFIFOQueue awaitingCapture = new LongArrayFIFOQueue();
         private int inFlight;
         private int activeCommits;
         private boolean cancelled;
@@ -991,7 +992,10 @@ public final class WarheadPreparationCoordinator {
             readyPlans.clear();
             results.clear();
             inFlight = 0;
-            snapshotCursor = 0;
+            awaitingCapture.clear();
+            for (long packed : snapshotOrder) {
+                if (!snapshots.containsKey(packed)) awaitingCapture.enqueue(packed);
+            }
             cancelled = false;
             state = PreparationState.REQUESTED;
             for (WarheadChunkSnapshot snapshot : snapshots.values()) scheduleCompiles(this, snapshot);

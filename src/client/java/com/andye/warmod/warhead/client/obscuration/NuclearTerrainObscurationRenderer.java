@@ -67,18 +67,10 @@ public final class NuclearTerrainObscurationRenderer {
         ArrayList<SelectedCell> selected = new ArrayList<>();
         for (ObscurationImpactView impact
             : ClientNuclearTerrainObscurationManager.INSTANCE.snapshot(level)) {
-            selectCells(impact, camera.pos, viewProjection,
+            selectCells(level, impact, camera.pos, viewProjection,
                 viewportWidth, viewportHeight, gameTime, selected);
         }
-        // Over water only the moving spray crest belongs above the surface.
-        var cursor = new net.minecraft.core.BlockPos.MutableBlockPos();
-        selected.removeIf(item -> {
-            Vec3 pos = item.cell().groundPosition();
-            cursor.set(pos.x, pos.y - 0.5, pos.z);
-            var chunk = level.getChunkSource().getChunkNow(cursor.getX() >> 4, cursor.getZ() >> 4);
-            if (chunk == null || !chunk.getFluidState(cursor).isEmpty()) return true;
-            return item.distanceSquared() < item.cardRadius() * item.cardRadius();
-        });
+        selected.removeIf(item -> item.distanceSquared() < item.cardRadius() * item.cardRadius());
         if (selected.isEmpty()) {
             frame = Frame.EMPTY;
             return;
@@ -92,10 +84,11 @@ public final class NuclearTerrainObscurationRenderer {
 
     private record Candidate(DustCell cell, float opacity, double distanceSquared, long bin) { }
 
-    private static void selectCells(final ObscurationImpactView impact,
+    private static void selectCells(ClientLevel level, final ObscurationImpactView impact,
         final Vec3 camera, final Matrix4f viewProjection, final int viewportWidth,
         final int viewportHeight, final double gameTime, final List<SelectedCell> selected) {
         ArrayList<Candidate> candidates = new ArrayList<>();
+        var cursor = new net.minecraft.core.BlockPos.MutableBlockPos();
         Vector4f clip = new Vector4f();
         for (DustCell cell : impact.cells()) {
             Vec3 pos = cell.groundPosition();
@@ -113,6 +106,10 @@ public final class NuclearTerrainObscurationRenderer {
                 continue;
             float fade = cellFade(cell, gameTime);
             if (fade <= 0.001F) continue;
+            // Water and absent chunks must not consume the screen opacity budget.
+            cursor.set(pos.x, pos.y - 0.5, pos.z);
+            var chunk = level.getChunkSource().getChunkNow(cursor.getX() >> 4, cursor.getZ() >> 4);
+            if (chunk == null || !chunk.getFluidState(cursor).isEmpty()) continue;
             float opacity = Mth.clamp((0.17F + cell.density() * 0.19F) * fade,
                 0.02F, 0.38F);
             int pixelX = Mth.floor((ndcX * 0.5F + 0.5F) * viewportWidth);

@@ -610,6 +610,9 @@ public final class ClientFireVisualManager {
      * of particle age. Allocate longer histories only when the wind changes. */
     public static final class WindHistory {
         private static final int HISTORY_TICKS = 192;
+        // A constant run need not store a new endpoint, but a late observation
+        // must still be unable to change any interval we have already seen.
+        private long lastSample = Long.MIN_VALUE;
         private static final int RETARGET_TICKS = 6;
         private static final int MOTION_CAPACITY = HISTORY_TICKS + 8;
         private long[] ticks = new long[8];
@@ -650,6 +653,7 @@ public final class ClientFireVisualManager {
         void retarget(final long now, final Vec3 target) {
             if (count > 0 && now < ticks[first]) return;
             Vec3 current = windAt(now);
+            lastSample = Long.MIN_VALUE;
             truncateAfter(now);
             append(now, current);
             append(now + RETARGET_TICKS, safeWind(target));
@@ -665,7 +669,13 @@ public final class ClientFireVisualManager {
             // correction. They are observations of a future velocity, never a
             // licence to rewrite a path that has already been rendered.
             int latest = physical(count - 1);
-            if (now < ticks[latest]) return;
+            if (now < ticks[latest] || now <= lastSample) return;
+            lastSample = now;
+            // An unchanged endpoint already extrapolates with constant speed.
+            // Leave it in place. A later change appends the end of the gap
+            // before retargeting, preserving the exact displacement integral.
+            if (sampled != null && x[latest] == sampled.x && y[latest] == sampled.y
+                    && z[latest] == sampled.z) return;
             // On consecutive ticks the previous endpoint is already stored.
             // Only fill gaps after a clock jump or a missed sample.
             if (now > ticks[latest]) append(now, new Vec3(x[latest], y[latest], z[latest]));

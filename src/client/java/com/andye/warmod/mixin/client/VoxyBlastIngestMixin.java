@@ -1,6 +1,7 @@
 package com.andye.warmod.mixin.client;
 
 import com.andye.warmod.warhead.client.BlastRefresh;
+import com.andye.warmod.warhead.client.VoxyBlastBridge;
 import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.spongepowered.asm.mixin.Mixin;
@@ -20,5 +21,14 @@ public abstract class VoxyBlastIngestMixin {
     private static void warMod$deferBlast(@Coerce Object world, LevelChunkSection section,
             int x, int y, int z, DataLayer block, DataLayer sky, CallbackInfoReturnable<Boolean> ci) {
         if (BlastRefresh.collectVoxy(world, x, y, z)) ci.setReturnValue(true);
+    }
+
+    // Sodium uploads call the engine overload directly, after our block
+    // callback has unwound. Only intercept client sections owned by a blast.
+    @Inject(method = "rawIngest(Lme/cortex/voxy/common/world/WorldEngine;Lnet/minecraft/world/level/chunk/LevelChunkSection;IIILnet/minecraft/world/level/chunk/DataLayer;Lnet/minecraft/world/level/chunk/DataLayer;)Z",
+        at = @At("HEAD"), cancellable = true, require = 0, remap = false)
+    private static void warMod$deferUpload(@Coerce Object engine, LevelChunkSection section,
+            int x, int y, int z, DataLayer block, DataLayer sky, CallbackInfoReturnable<Boolean> ci) {
+        if (VoxyBlastBridge.deferUpload(engine, section, x, y, z)) ci.setReturnValue(true);
     }
 }

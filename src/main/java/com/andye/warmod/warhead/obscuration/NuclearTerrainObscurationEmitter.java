@@ -55,6 +55,10 @@ public final class NuclearTerrainObscurationEmitter {
             emittedFrom, destructionRadius);
         double completed = Mth.clamp(Math.max(previous == null ? 0.0
             : previous.completedInteriorRadius, completedInteriorRadius), 0.0, emittedTo);
+        // A stationary band has no new cells. The next advance and the terminal
+        // message carry absolute radii for players entering range late.
+        if (!finalBand && previous != null && emittedTo == emittedFrom
+            && completed == previous.completedInteriorRadius) return;
         if (!finalBand && previous != null && now - previous.lastSentTick < 2L
             && emittedTo - emittedFrom < 8.0
             && completed - previous.completedInteriorRadius < 8.0) return;

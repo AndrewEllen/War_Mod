@@ -8,7 +8,30 @@ import net.minecraft.world.phys.Vec3;
 final class NuclearCraterPolicy {
     private NuclearCraterPolicy() { }
 
-    static Column column(final NuclearTerrainProfile profile, final int x,
+    // Cache one immutable table per yield. Nonstandard profiles never reuse
+    // another shape and cannot cause an unbounded allocation.
+    private record Table(NuclearTerrainProfile profile, int radius, Column[] entries) {
+        static Table build(NuclearTerrainProfile profile, int radius) {
+            int width = 2 * radius + 1;
+            Column[] entries = new Column[width * width];
+            for (int z = -radius; z <= radius; z++) for (int x = -radius; x <= radius; x++)
+                entries[(z + radius) * width + x + radius] = computeColumn(profile, x, z);
+            return new Table(profile, radius, entries);
+        }
+    }
+    private static final java.util.concurrent.ConcurrentMap<WarheadYield, Table> TABLES =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    static Column column(final NuclearTerrainProfile profile, final int x, final int z) {
+        if (profile.horizontalRadius() > 128) return computeColumn(profile, x, z);
+        int radius = (int)profile.horizontalRadius();
+        if (x < -radius || x > radius || z < -radius || z > radius) return null;
+        Table table = TABLES.computeIfAbsent(profile.yield(), ignored -> Table.build(profile, radius));
+        if (table.profile != profile && !table.profile.equals(profile)) return computeColumn(profile, x, z);
+        return table.entries[(z + radius) * (2 * radius + 1) + x + radius];
+    }
+
+    static Column computeColumn(final NuclearTerrainProfile profile, final int x,
         final int z) {
         double radial = Math.sqrt((x * (double)x + z * (double)z)
             / (profile.horizontalRadius() * profile.horizontalRadius()));

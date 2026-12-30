@@ -59,9 +59,15 @@ public final class WarheadPreparedCommitManager {
     @FunctionalInterface
     public interface TerrainListener {
         void relit(ServerLevel level, LevelChunk chunk, Set<Integer> sections, boolean biomeChanged);
+        default void releasing(ServerLevel level, long chunk) { }
     }
 
     private static volatile TerrainListener terrainListener;
+
+    static void releasing(ServerLevel level, long packed) {
+        TerrainListener listener = terrainListener;
+        if (listener != null) listener.releasing(level, packed);
+    }
 
     public static void setTerrainListener(TerrainListener listener) {
         terrainListener = listener;
@@ -75,7 +81,59 @@ public final class WarheadPreparedCommitManager {
     // The same wall-clock deadline applies to every attempt, including repeats.
     enum CommitCost { UNCHANGED, BIOME_ONLY, FULL }
 
+    // Apply each impact in order. Share only derived work on the final live
+    // chunk for this tick. Each owner still waits for its own light fence.
+    private static final class PendingSync {
+        final LevelChunk chunk;
+        final List<Commit> owners = new ArrayList<>(1);
+        final BitSet biomes = new BitSet();
+        final Map<Integer, ShortOpenHashSet> blocks = new HashMap<>();
+        final Map<Integer, ShortOpenHashSet> checks = new HashMap<>();
+        boolean full, relight;
+
+        PendingSync(LevelChunk chunk) { this.chunk = chunk; }
+
+        void completed(ServerLevel level, int sent) {
+            for (Commit owner : owners) {
+                WarheadLifecycleDiagnostics.lightingCompleted(level, owner.plan.impactId(), sent);
+                sent = 0; // Count shared packets once.
+            }
+        }
+    }
+
+    static void mergeSections(Map<Integer, ShortOpenHashSet> destination,
+                              Map<Integer, ShortOpenHashSet> source) {
+        source.forEach((y, cells) -> {
+            var existing = destination.putIfAbsent(y, cells);
+            if (existing != null) existing.addAll(cells);
+        });
+    }
+
     static final class TickBudget {
+        private final Map<LevelChunk, PendingSync> dirty = new java.util.LinkedHashMap<>();
+
+        private void enqueue(ServerLevel level, Commit owner, LevelChunk chunk, boolean relight,
+                             BitSet biomes, Map<Integer, ShortOpenHashSet> blocks,
+                             Map<Integer, ShortOpenHashSet> checks, boolean full) {
+            var batch = dirty.computeIfAbsent(chunk, PendingSync::new);
+            if (!batch.owners.contains(owner)) {
+                batch.owners.add(owner);
+                owner.pendingSync++;
+                owner.chunkSyncs++;
+                owner.changedChunkIds.add(chunk.getPos().pack());
+                WarheadLifecycleDiagnostics.lightingQueued(level, owner.plan.impactId());
+            }
+            batch.biomes.or(biomes);
+            batch.relight |= relight;
+            batch.full |= full;
+            mergeSections(batch.blocks, blocks);
+            mergeSections(batch.checks, checks);
+        }
+
+        private void flush(ServerLevel level) {
+            for (var batch : dirty.values()) batch.owners.getFirst().sync(level, batch);
+        }
+
         private int credits = MAX_CHUNKS_PER_TICK * 2;
         private int attempts = 4 * MAX_CHUNKS_PER_TICK;
 
@@ -166,6 +224,17 @@ public final class WarheadPreparedCommitManager {
     static synchronized int activeCount(ServerLevel level) {
         var commits = COMMITS.get(level);
         return commits == null ? 0 : commits.size();
+    }
+
+    /** Only the owner thread asks this, after normal terrain and light processing.
+     * Acknowledgements are independent of background LOD work. */
+    public static synchronized boolean writingChunk(ServerLevel level, long packed) {
+        var commits = COMMITS.get(level);
+        if (commits == null) return false;
+        for (Commit commit : commits) {
+            if (!commit.markerSent && commit.plan.footprint().requiredChunks().contains(packed)) return true;
+        }
+        return false;
     }
 
     public static synchronized boolean active(final ServerLevel level,
@@ -262,6 +331,7 @@ public final class WarheadPreparedCommitManager {
                     commits.addLast(commit);
                 }
             }
+            budget.flush(level);
         }
         updateGauges(commits);
         if (commits.isEmpty()) COMMITS.remove(level);
@@ -383,6 +453,9 @@ public final class WarheadPreparedCommitManager {
         private int alreadyEqualCells;
         private record Pending(PreparedChunkPlan chunk, int due, int radial) { }
         private final Set<Long> foreground = new HashSet<>();
+        private final TerrainProgress progress;
+        private final long startNanos = System.nanoTime();
+        private boolean craterReported;
         private final PriorityQueue<Pending> nearby = new PriorityQueue<>(java.util.Comparator
             .comparingInt(Pending::due).thenComparingLong(entry -> entry.chunk().chunk().pack()));
         private final PriorityQueue<Pending> pending = new PriorityQueue<>(
@@ -403,6 +476,7 @@ public final class WarheadPreparedCommitManager {
         private long markerSequence;
         private long markerSentAt = Long.MIN_VALUE;
         private boolean markerSent;
+        private boolean sentFinalBand;
         private boolean deadlineWarning;
         private boolean fallbackStarted;
         private UUID fallbackLeaseId;
@@ -425,6 +499,7 @@ public final class WarheadPreparedCommitManager {
             this.visualSeed = visualSeed;
             this.customFire = customFire;
             this.startedAt = startedAt;
+            progress = new TerrainProgress(plan.center(), plan.footprint());
         }
 
         private void addChunks(final Iterable<PreparedChunkPlan> additions,
@@ -446,7 +521,10 @@ public final class WarheadPreparedCommitManager {
                 if (!hasImmediate(chunkPlan)) initial |= IMMEDIATE_APPLIED;
                 if (!hasRadial(chunkPlan)) initial |= RADIAL_APPLIED;
                 appliedPhases.put(packed, initial);
-                if (initial != (IMMEDIATE_APPLIED | RADIAL_APPLIED)) {
+                if ((initial & IMMEDIATE_APPLIED) != 0) progress.craterDone(packed);
+                if (initial == (IMMEDIATE_APPLIED | RADIAL_APPLIED)) {
+                    progress.finished(packed);
+                } else {
                     int radial = WarheadVisualMath.nuclearArrivalTick(
                         WarheadPlanCompiler.nearestDistance(plan.center(), chunkPlan.chunk()));
                     var queue = foreground.contains(packed) ? nearby : pending;
@@ -502,8 +580,18 @@ public final class WarheadPreparedCommitManager {
             double reach = plan.footprint().maximumMutationRadius();
             double radius = Math.min(reach, age * WarheadVisualMath.NUCLEAR_BLOCKS_PER_TICK);
             boolean applied = allPhasesApplied();
-            NuclearTerrainObscurationEmitter.mutationProgress(level, plan.impactId(),
-                plan.center(), visualSeed, yield.visualScale(), reach, radius, radius, applied);
+            if (!craterReported && progress.excavated()) {
+                craterReported = true;
+                if (Boolean.getBoolean("war_mod.terrainStats"))
+                    WarMod.LOGGER.info("Blast excavation {} ticks={} ms={}", plan.impactId(), age,
+                        (System.nanoTime() - startNanos) / 1_000_000);
+            }
+            if (!sentFinalBand) {
+                double completed = applied ? reach : progress.completedInterior(radius);
+                NuclearTerrainObscurationEmitter.mutationProgress(level, plan.impactId(),
+                    plan.center(), visualSeed, yield.visualScale(), reach, applied ? reach : radius, completed, applied);
+                sentFinalBand = applied;
+            }
             if (applied && pendingSync == 0 && !markerSent) sendMarkers(level);
             int target = WarheadVisualMath.nuclearArrivalTick(reach) + FINAL_APPLICATION_TICK + 1;
             if (age >= target && !applied && !deadlineWarning) {
@@ -599,9 +687,12 @@ public final class WarheadPreparedCommitManager {
                 Pending next = queue.remove();
                 long packed = next.chunk().chunk().pack();
                 // A late radial pass and the crater can share one light/packet update.
-                budget.charge(applyChunk(level, next.chunk(), true, age >= next.radial()));
+                budget.charge(applyChunk(level, next.chunk(), true, age >= next.radial(), budget));
                 byte phases = appliedPhases.get(packed);
-                if (phases != (IMMEDIATE_APPLIED | RADIAL_APPLIED)) {
+                if ((phases & IMMEDIATE_APPLIED) != 0) progress.craterDone(packed);
+                if (phases == (IMMEDIATE_APPLIED | RADIAL_APPLIED)) {
+                    progress.finished(packed);
+                } else {
                     // An unavailable chunk only gets one attempt per tick.
                     int due = (phases & IMMEDIATE_APPLIED) == 0 ? age + 1 : Math.max(age + 1, next.radial());
                     queue.add(new Pending(next.chunk(), due, next.radial()));
@@ -611,7 +702,7 @@ public final class WarheadPreparedCommitManager {
         }
 
         private CommitCost applyChunk(final ServerLevel level, final PreparedChunkPlan chunkPlan,
-            final boolean immediate, final boolean radial) {
+            final boolean immediate, final boolean radial, TickBudget budget) {
             long commitStarted = WarModPerformanceDiagnostics.begin();
             long packed = chunkPlan.chunk().pack();
             byte previous = appliedPhases.get(packed);
@@ -637,7 +728,7 @@ public final class WarheadPreparedCommitManager {
                 boolean changed = !biomes.isEmpty();
                 if (changed) {
                     chunk.markUnsaved();
-                    queueSync(level, chunk, false, biomes, Map.of(), Map.of(), false);
+                    budget.enqueue(level, this, chunk, false, biomes, Map.of(), Map.of(), false);
                     int delta = changedBiomeQuarts - quarts;
                     WarheadLifecycleDiagnostics.chunkApplied(level, plan.impactId(), packed,
                         changedSections - sections, 0, delta, 0, 0, 0,
@@ -686,10 +777,9 @@ public final class WarheadPreparedCommitManager {
             boolean specialMutation = specialPathMutations > specialBefore;
             boolean relight = specialMutation || !directLightingChanges.isEmpty();
             if (blockChanged) repairHeightmaps(chunk, bounds);
-            if (relight) chunk.getSkyLightSources().fillFrom(chunk);
             if (blockChanged || biomeChanged) {
                 chunk.markUnsaved();
-                queueSync(level, chunk, relight, biomes,
+                budget.enqueue(level, this, chunk, relight, biomes,
                     sectionChanges, directLightingChanges, specialMutation);
             }
             if (applyImmediate) previous |= IMMEDIATE_APPLIED;
@@ -932,16 +1022,14 @@ public final class WarheadPreparedCommitManager {
             }
         }
 
-        private void queueSync(final ServerLevel level, final LevelChunk chunk,
-            final boolean relight, final BitSet biomeSections,
-            final Map<Integer, ShortOpenHashSet> sectionChanges,
-            final Map<Integer, ShortOpenHashSet> directLightingChanges,
-            final boolean forceFullChunk) {
+        private void sync(final ServerLevel level, final PendingSync batch) {
+            var chunk = batch.chunk;
+            var biomeSections = batch.biomes;
+            var sectionChanges = batch.blocks;
+            var directLightingChanges = batch.checks;
+            boolean relight = batch.relight;
             boolean biomeChanged = !biomeSections.isEmpty();
-            pendingSync++;
-            chunkSyncs++;
-            changedChunkIds.add(chunk.getPos().pack());
-            WarheadLifecycleDiagnostics.lightingQueued(level, plan.impactId());
+            if (relight) chunk.getSkyLightSources().fillFrom(chunk);
             CompletableFuture<?> lightReady;
             ThreadedLevelLightEngine light = level.getChunkSource().getLightEngine();
             long enqueueStarted = relight ? WarModPerformanceDiagnostics.begin() : 0;
@@ -1004,23 +1092,23 @@ public final class WarheadPreparedCommitManager {
                                 WarModPerformanceDiagnostics.record(Subsystem.WARHEAD_LOD_SYNC, lod);
                             }
                             long sync = WarModPerformanceDiagnostics.begin();
-                            int sent = publish(level, chunk, relight, biomeSections, sectionChanges, forceFullChunk);
+                            int sent = publish(level, chunk, relight, biomeSections, sectionChanges, batch.full, batch.owners);
                             WarModPerformanceDiagnostics.record(Subsystem.WARHEAD_CHUNK_SYNC, sync);
-                            WarheadLifecycleDiagnostics.lightingCompleted(level, plan.impactId(), sent);
+                            batch.completed(level, sent);
                             WarModPerformanceDiagnostics.add(Gauge.WARHEAD_SERVER_PACKETS_SENT, sent);
                         } else {
                             // A later incarnation has its own initial chunk and light sync.
-                            WarheadLifecycleDiagnostics.lightingCompleted(level, plan.impactId(), 0);
+                            batch.completed(level, 0);
                         }
                     } finally {
-                        pendingSync = Math.max(0, pendingSync - 1);
+                        for (Commit owner : batch.owners) owner.pendingSync--;
                     }
                 });
             });
         }
 
         private int publish(ServerLevel level, LevelChunk chunk, boolean relight, BitSet biomes,
-                Map<Integer, ShortOpenHashSet> changes, boolean forced) {
+                Map<Integer, ShortOpenHashSet> changes, boolean forced, List<Commit> owners) {
             var watchers = level.getChunkSource().chunkMap.getPlayers(chunk.getPos(), false);
             if (watchers.isEmpty()) return 0;
             var light = level.getChunkSource().getLightEngine();
@@ -1032,7 +1120,7 @@ public final class WarheadPreparedCommitManager {
             ClientboundChunksBiomesPacket vanillaBiomes = null;
             int sent = 0;
             for (ServerPlayer player : watchers) {
-                recipients.add(player.getUUID());
+                for (Commit owner : owners) owner.recipients.add(player.getUUID());
                 // Keep network clients on compact deltas. An integrated connection
                 // shares the packet and avoids encoding an entire chunk on the wire.
                 boolean dense = !forced && !changes.isEmpty() && level.getServer().isSingleplayer()

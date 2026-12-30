@@ -12,8 +12,8 @@ import net.minecraft.core.SectionPos;
  * A packed section key always reads the latest world state when it is rebuilt. */
 final class BlastRedraws {
     private static final boolean STATS = Boolean.getBoolean("war_mod.terrainStats");
-    // Waiting across ticks is experimental. Keep normal play synchronous by default.
-    private static final boolean DEFERRED = Boolean.getBoolean("war_mod.deferredRedraw");
+    // Only derived redraws outside the immediate player neighbourhood can wait.
+    private static final boolean DEFERRED = Boolean.parseBoolean(System.getProperty("war_mod.deferredRedraw", "true"));
     private static final BlastRedraws QUEUE = new BlastRedraws();
     private static ClientLevel owner;
     private final Long2LongOpenHashMap deadlines = new Long2LongOpenHashMap();

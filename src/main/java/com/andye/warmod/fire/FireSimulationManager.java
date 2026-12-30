@@ -1520,9 +1520,15 @@ public final class FireSimulationManager {
 	}
 
     private static void removeHostPatches(final LevelState state, final BlockPos host) {
-        List<Patch> matches = new ArrayList<>();
-        for (Patch candidate : state.patches.values())
-            if (candidate.anchor.host().equals(host)) matches.add(candidate);
+        // Both dormant and active patches are indexed here. Removing a patch
+        // mutates its bucket, so finish selecting this exact host first.
+        var ids = state.smokeCellIndex.get(smokeCellKey(host));
+        if (ids == null) return;
+        List<Patch> matches = new ArrayList<>(4);
+        for (long id : ids) {
+            Patch candidate = state.patches.get(id);
+            if (candidate != null && candidate.anchor.host().equals(host)) matches.add(candidate);
+        }
         for (Patch candidate : matches) removePatch(state, candidate);
     }
 

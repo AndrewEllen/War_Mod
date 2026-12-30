@@ -15,7 +15,7 @@ import net.minecraft.world.phys.Vec3;
 public final class ClientNuclearTerrainObscurationManager {
     public static final ClientNuclearTerrainObscurationManager INSTANCE =
         new ClientNuclearTerrainObscurationManager();
-    private static final int MAX_IMPACTS = 8;
+    private static final int MAX_IMPACTS = 32;
     private static final int MAX_CELLS_PER_IMPACT = 8_192;
     private static final int[] CELL_SIZES = {8, 16, 32};
     private final Map<UUID, Impact> impacts = new LinkedHashMap<>();
@@ -29,6 +29,9 @@ public final class ClientNuclearTerrainObscurationManager {
         if (payload == null || !payload.isWellFormed() || !ensureLevel(level)) return;
         Impact impact = impacts.get(payload.impactId());
         if (impact == null) {
+            // A stationary update for an evicted impact cannot contribute a
+            // new dust band. Never evict an active field to hold an empty one.
+            if (payload.currentMutationRadius() <= payload.previousMutationRadius()) return;
             while (impacts.size() >= MAX_IMPACTS) {
                 Iterator<UUID> iterator = impacts.keySet().iterator();
                 if (!iterator.hasNext()) break;
@@ -38,6 +41,14 @@ public final class ClientNuclearTerrainObscurationManager {
             impact = new Impact(payload.impactId(), new Vec3(payload.centerX(),
                 payload.centerY(), payload.centerZ()), payload.visualSeed(),
                 payload.visualScale(), payload.destructionRadius());
+            // Keep each impact's timeline, but stagger overlapping dust samples
+            // across the same ground grid. The original field stays intact.
+            for (Impact other : impacts.values()) {
+                if (other.completionGameTime == Long.MIN_VALUE
+                    && other.visualScale >= impact.visualScale * 0.8
+                    && Math.abs(other.lastServerTick - payload.serverGameTime()) <= 18
+                    && other.center.distanceToSqr(impact.center) <= 128 * 128) impact.neighbours++;
+            }
             impacts.put(payload.impactId(), impact);
         }
         impact.accept(level, payload);
@@ -89,6 +100,8 @@ public final class ClientNuclearTerrainObscurationManager {
         private final LinkedHashMap<Long, DustCell> cells = new LinkedHashMap<>();
         private ObscurationImpactView cached;
         private long lastServerTick = Long.MIN_VALUE;
+        private int neighbours;
+        private long nextExpiry = Long.MAX_VALUE;
         private float currentMutationRadius;
         private float completedInteriorRadius;
         private long completionGameTime = Long.MIN_VALUE;
@@ -107,6 +120,10 @@ public final class ClientNuclearTerrainObscurationManager {
             if (payload.serverGameTime() < lastServerTick
                 || payload.currentMutationRadius() + 0.01F < currentMutationRadius
                 || payload.completedInteriorRadius() + 0.01F < completedInteriorRadius) return;
+            if (completionGameTime != Long.MIN_VALUE) return;
+            lastServerTick = payload.serverGameTime();
+            if (!payload.finalBand() && payload.currentMutationRadius() <= currentMutationRadius
+                && payload.completedInteriorRadius() <= completedInteriorRadius) return;
             cached = null;
             float from = Math.max(currentMutationRadius, payload.previousMutationRadius());
             float to = Math.min(destructionRadius,
@@ -116,15 +133,19 @@ public final class ClientNuclearTerrainObscurationManager {
             completedInteriorRadius = Math.min(to,
                 Math.max(completedInteriorRadius, payload.completedInteriorRadius()));
             revealCompletedCells(payload.serverGameTime(), payload.finalBand());
+            if (completedInteriorRadius > 0 || payload.finalBand() || from == 0)
+                nextExpiry = Math.min(nextExpiry, payload.serverGameTime() + 301);
             if (payload.finalBand()) completionGameTime = payload.serverGameTime();
-            lastServerTick = payload.serverGameTime();
         }
 
         private void addCells(final ClientLevel level, final float from, final float to,
             final long gameTime) {
-            if (to <= 0.0F || cells.size() >= MAX_CELLS_PER_IMPACT) return;
+            if (to <= from || cells.size() >= MAX_CELLS_PER_IMPACT) return;
             for (int cellSize : CELL_SIZES) {
                 double diagonal = cellSize * Math.sqrt(2.0) * 0.5;
+                if (cellSize == 8 && from - diagonal >= 208.0
+                    || cellSize == 16 && (to + diagonal <= 176.0 || from - diagonal >= 544.0)
+                    || cellSize == 32 && to + diagonal <= 480.0) continue;
                 int minimumCellX = Mth.floor((center.x - to - diagonal) / cellSize);
                 int maximumCellX = Mth.floor((center.x + to + diagonal) / cellSize);
                 int minimumCellZ = Mth.floor((center.z - to - diagonal) / cellSize);
@@ -145,6 +166,7 @@ public final class ClientNuclearTerrainObscurationManager {
                         long seed = mix(visualSeed ^ (long) cellSize * 0x9E3779B97F4A7C15L
                             ^ (long) cellX * 0x632BE59BD9B4E019L
                             ^ (long) cellZ * 0x94D049BB133111EBL);
+                        if (neighbours > 0 && Math.floorMod(seed, Math.min(16, 2 * neighbours)) != 0) continue;
                         long cellId = seed & Long.MAX_VALUE;
                         if (cellId == 0L) cellId = 1L;
                         if (cells.containsKey(cellId)) continue;
@@ -168,7 +190,7 @@ public final class ClientNuclearTerrainObscurationManager {
                 DustCell cell = entry.getValue();
                 if (cell.revealGameTime() != Long.MAX_VALUE) continue;
                 if (cell.radialDistance() <= completedInteriorRadius + cell.cellSize() * 0.5F
-                    || (finalBand && cell.radialDistance() <= currentMutationRadius + 0.01F)) {
+                    || finalBand) {
                     entry.setValue(new DustCell(cell.id(), cell.cellX(), cell.cellZ(),
                         cell.cellSize(), cell.groundPosition(), cell.groundNormal(),
                         cell.radialDistance(), cell.spawnGameTime(), gameTime,
@@ -178,11 +200,16 @@ public final class ClientNuclearTerrainObscurationManager {
         }
 
         private boolean expire(final long now) {
-            if (cells.values().removeIf(cell -> {
-                if (cell.revealGameTime() == Long.MAX_VALUE) return false;
-                long persistence = 300L + Math.round(unit(cell.seed(), 2) * 240.0);
-                return now - cell.revealGameTime() > persistence;
-            })) cached = null;
+            if (now >= nextExpiry) {
+                nextExpiry = Long.MAX_VALUE;
+                if (cells.values().removeIf(cell -> {
+                    if (cell.revealGameTime() == Long.MAX_VALUE) return false;
+                    long expiry = cell.revealGameTime() + 301L + Math.round(unit(cell.seed(), 2) * 240.0);
+                    if (now >= expiry) return true;
+                    nextExpiry = Math.min(nextExpiry, expiry);
+                    return false;
+                })) cached = null;
+            }
             return (completionGameTime != Long.MIN_VALUE && cells.isEmpty())
                 || (lastServerTick != Long.MIN_VALUE && now - lastServerTick > 1_200L);
         }
